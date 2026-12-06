@@ -6,3 +6,4 @@ build/
 *.tmp
 .vs/
 *.user
+*_disasm.txt
