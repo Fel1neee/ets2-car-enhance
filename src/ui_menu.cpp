@@ -284,17 +284,26 @@ void draw_mini_hud(const ThemePalette& pal) {
         dl->AddLine(ImVec2(col2X, wp.y + topH + 4.0f * s), ImVec2(col2X, wp.y + topH + bodyH - 4.0f * s), lineCol, 1.0f);
 
         // Column 1: ABS / TC pills + Clutch / Brake / Throttle / Handbrake bars
+        bool tcCut = g_tel.dbg_tc_cut_active.load(std::memory_order_relaxed);
+        bool dsBlk = (GetTickCount64() < g_tel.overrev_protect_until_ms.load(std::memory_order_relaxed));
         ImVec4 absC = (cfg.abs_level == 0) ? pal.textDim : (absAct ? ImVec4(0.96f, 0.78f, 0.25f, 1.0f) : ImVec4(0.42f, 0.85f, 0.50f, 1.0f));
-        ImVec4 tcC  = (cfg.esp_level == 0) ? pal.textDim : (espAct ? ImVec4(0.96f, 0.58f, 0.24f, 1.0f) : ImVec4(0.42f, 0.85f, 0.50f, 1.0f));
+        ImVec4 tcC  = (cfg.esp_level == 0) ? pal.textDim
+                    : (tcCut ? ImVec4(0.98f, 0.32f, 0.22f, 1.0f)
+                             : (espAct ? ImVec4(0.96f, 0.58f, 0.24f, 1.0f) : ImVec4(0.42f, 0.85f, 0.50f, 1.0f)));
         ImGui::SetCursorPos(ImVec2(10.0f * s, 28.0f * s));
         ImGui::TextColored(absC, cfg.abs_level == 0 ? "ABS OFF" : "ABS %d", cfg.abs_level);
         ImGui::SetCursorPos(ImVec2(10.0f * s, 50.0f * s));
-        ImGui::TextColored(tcC, cfg.esp_level == 0 ? "TC  OFF" : "TC  %d", cfg.esp_level);
+        if (cfg.esp_level == 0) ImGui::TextColored(tcC, "TC OFF");
+        else if (tcCut)         ImGui::TextColored(tcC, "TC%d!", cfg.esp_level);
+        else                    ImGui::TextColored(tcC, "TC %d", cfg.esp_level);
 
         bool hb = g_tel.dbg_handbrake_active.load(std::memory_order_relaxed) || g_tel.parking_brake.load(std::memory_order_relaxed);
         ImGui::SetCursorPos(ImVec2(10.0f * s, 74.0f * s));
         ImGui::TextColored(hb ? ImVec4(0.95f, 0.35f, 0.35f, 1.0f) : pal.textDim, "%s", diff_type_name(static_cast<DiffType>(cfg.diff_type)));
-        if (g_tel.dbg_slipstream_pct.load(std::memory_order_relaxed) > 0.08f) {
+        if (dsBlk) {
+            ImGui::SetCursorPos(ImVec2(10.0f * s, 94.0f * s));
+            ImGui::TextColored(ImVec4(1.0f, 0.28f, 0.25f, 1.0f), "OVR-RV");
+        } else if (g_tel.dbg_slipstream_pct.load(std::memory_order_relaxed) > 0.08f) {
             ImGui::SetCursorPos(ImVec2(10.0f * s, 94.0f * s));
             ImGui::TextColored(pal.accent, "DRAFT");
         }
@@ -1240,6 +1249,45 @@ void draw_page_system(const ThemePalette& pal) {
     if (!isManualShift && cst != ControlShifterType::Unknown) {
         ImGui::TextDisabled("%s", L("Shift-Lock blocked on Automatic/Arcade gearbox.", "Shift-Lock заблокирован на АКПП (только механика/секвенталка)."));
         if (g_cfg.shifter_mode == 1) g_cfg.shifter_mode = 0;
+    }
+
+    ImGui::Checkbox(L("Downshift Protection (Sequential)", "Защита от перекрута при сбросе (Секвенталка)"), &g_cfg.downshift_protect);
+    if (g_cfg.downshift_protect) {
+        ImGui::Indent(18.0f);
+        char dsTxt[96];
+        if (g_ui.binding_downshift_btn) {
+            std::snprintf(dsTxt, sizeof(dsTxt), "%s", L("Press Shift-Down paddle/key...", "Нажмите лепесток/клавишу сброса..."));
+        } else if (g_cfg.seq_down_joy_btn > 0) {
+            std::snprintf(dsTxt, sizeof(dsTxt), L("Downshift: Wheel Btn #%d", "Сброс: Кнопка руля #%d"), g_cfg.seq_down_joy_btn);
+        } else if (g_cfg.seq_down_dik > 0) {
+            std::snprintf(dsTxt, sizeof(dsTxt), L("Downshift: Key #%d", "Сброс: Клавиша #%d"), g_cfg.seq_down_dik);
+        } else {
+            std::snprintf(dsTxt, sizeof(dsTxt), "%s", L("Downshift: Auto-learn on first downshift", "Сброс: Авто-захват при первом понижении"));
+        }
+        ImGui::TextColored(g_ui.binding_downshift_btn ? pal.accent : pal.textDim, "%s", dsTxt);
+        ImGui::SameLine();
+        if (pill_button(g_ui.binding_downshift_btn ? L("Cancel##dsb", "Отмена##dsb") : L("Bind##dsb", "Назначить##dsb"),
+                        g_ui.binding_downshift_btn, ImVec2(92, 22), pal))
+        {
+            g_ui.binding_downshift_btn = !g_ui.binding_downshift_btn;
+            if (g_ui.binding_downshift_btn) {
+                g_ui.binding_joy_btn = false;
+                g_tel.last_di_kbd_ofs.store(0, std::memory_order_relaxed);
+                g_tel.last_di_kbd_ms.store(0, std::memory_order_relaxed);
+            }
+        }
+        if (g_cfg.seq_down_joy_btn > 0 || g_cfg.seq_down_dik > 0) {
+            ImGui::SameLine();
+            if (pill_button(L("Reset##dsr", "Сброс##dsr"), false, ImVec2(64, 22), pal)) {
+                g_cfg.seq_down_joy_btn = 0;
+                g_cfg.seq_down_dik = 0;
+                g_tel.active_seq_down_btn.store(0, std::memory_order_relaxed);
+                g_tel.active_seq_down_dev.store(nullptr, std::memory_order_relaxed);
+                g_tel.active_seq_down_dik.store(0, std::memory_order_relaxed);
+                save_config();
+            }
+        }
+        ImGui::Unindent(18.0f);
     }
 
     ImGui::Checkbox(L("Launch Control", "Launch Control"), &g_cfg.launch_control);

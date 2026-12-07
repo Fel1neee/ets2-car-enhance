@@ -736,9 +736,11 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
         float desiredNorm = 0.0f;
         float dbgGyro = 0.0f;
         float dbgRaw  = 0.0f;
+        static float s_dsBlockFxTimer = 0.0f;
 
         if (pausedNow) {
             desiredNorm = 0.0f;
+            s_dsBlockFxTimer = 0.0f;
         } else if (useSynth) {
             PluginConfig cfgSnap = get_cfg_snapshot();
             bool  diAxisOk = curTd->hasLastLX;
@@ -750,8 +752,11 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
             float rawVelCar = diAxisOk ? (static_cast<float>(curTd->inputAxisSign) * curTd->velSmooth) : st.steerVelFallback;
             auto  clampL    = [](float v, float lo, float hi) { return (v < lo) ? lo : ((v > hi) ? hi : v); };
 
-            // 1. CSP Decoupled Gyro Precession (strictly opposes wheel rotation speed, stabilizes DD against high-speed oscillation)
-            float gyroDI = clampL(rawVelCar * st.gyroScale * carToDi, -0.15f, 0.15f);
+            // 1. CSP Decoupled Gyro Precession + Anti-Pendulum Return Damper (kills 23Nm DD rebound snapback while keeping turn-in light)
+            float returnAssist = ((st.carTorque * rawVelCar) < -0.004f)
+                               ? (1.0f + 1.25f * clampL(std::fabs(st.carTorque) * 1.4f, 0.0f, 1.0f))
+                               : 1.0f;
+            float gyroDI = clampL(rawVelCar * st.gyroScale * returnAssist * carToDi, -0.36f, 0.36f);
             dbgGyro = gyroDI;
 
             // 2. Software Damper & Parking Scrub ONLY when hardware condition effects aren't supported
@@ -816,8 +821,17 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
             float ogNorm  = clampL(cfgSnap.ffb_overall_gain * 0.01f, 0.0f, 2.0f);
             float fxScale = (ogNorm > 0.01f) ? clampL(0.55f + 0.45f * ogNorm, 0.45f, 1.35f) : 0.0f;
 
+            if (g_tel.downshift_blocked_fx.exchange(false, std::memory_order_relaxed)) {
+                s_dsBlockFxTimer = 0.075f;
+            }
+            float dsPulse = 0.0f;
+            if (s_dsBlockFxTimer > 0.0f) {
+                s_dsBlockFxTimer = (s_dsBlockFxTimer > dtSend) ? (s_dsBlockFxTimer - dtSend) : 0.0f;
+                dsPulse = std::sin((0.075f - s_dsBlockFxTimer) * 6.2831853f * 42.0f) * 0.14f;
+            }
+
             float rackTorque = (st.carTorque * carToDi + gyroDI + swDamperDI + swFricDI) * ogNorm;
-            float effectsSum = (st.bumpPart * carToDi + engineResPart + texPart + scrubPart) * fxScale;
+            float effectsSum = (st.bumpPart * carToDi + engineResPart + texPart + scrubPart + dsPulse) * fxScale;
             float rawSum     = rackTorque + effectsSum;
 
             // Gear-wheel deadzone boost strictly when min_force > 0 (smooth ramp from 0.6%)
@@ -1009,7 +1023,7 @@ void update_steer_sample_locked(TrackedDevice& td, IDirectInputDevice8W* dev, in
             float instVel = static_cast<float>((norm - td.lastNorm) / dt);
             if (instVel >  25.0f) instVel =  25.0f;
             if (instVel < -25.0f) instVel = -25.0f;
-            float alpha = static_cast<float>(dt / (0.015 + dt)); // ~15 ms LPF eliminates 1kHz USB step spikes
+            float alpha = static_cast<float>(dt / (0.004 + dt)); // ~4 ms LPF preserves fast DD stabilization response while smoothing 1kHz steps
             td.velSmooth += (instVel - td.velSmooth) * alpha;
             g_tel.dbg_raw_steer_vel.store(td.velSmooth, std::memory_order_relaxed);
         }
@@ -1083,6 +1097,9 @@ void inspect_device_data(IDirectInputDevice8W* dev, DWORD cbObj, LPDIDEVICEOBJEC
                     if (!wasDown) {
                         td->lastBtn = btnNum;
                         g_tel.dbg_last_wheel_btn.store(btnNum, std::memory_order_relaxed);
+                        g_tel.last_di_joy_btn.store(btnNum, std::memory_order_relaxed);
+                        g_tel.last_di_joy_dev.store(dev, std::memory_order_relaxed);
+                        g_tel.last_di_joy_btn_ms.store(GetTickCount64(), std::memory_order_release);
                         g_tel.wheel_btn_seq.fetch_add(1, std::memory_order_release);
                     }
                 } else {
@@ -1138,6 +1155,9 @@ void inspect_device_state(IDirectInputDevice8W* dev, DWORD cbData, LPVOID lpvDat
                 if (risingBtn > 0) {
                     td->lastBtn = risingBtn;
                     g_tel.dbg_last_wheel_btn.store(risingBtn, std::memory_order_relaxed);
+                    g_tel.last_di_joy_btn.store(risingBtn, std::memory_order_relaxed);
+                    g_tel.last_di_joy_dev.store(dev, std::memory_order_relaxed);
+                    g_tel.last_di_joy_btn_ms.store(GetTickCount64(), std::memory_order_release);
                     g_tel.wheel_btn_seq.fetch_add(1, std::memory_order_release);
                 } else if (anyDown == 0 && td->lastBtn != 0) {
                     td->lastBtn = 0;
@@ -1372,27 +1392,109 @@ HRESULT STDMETHODCALLTYPE hkDevPoll(IDirectInputDevice8W* dev) {
     return hr;
 }
 
-bool is_keyboard_device(IDirectInputDevice8W* dev) {
-    if (!g_diCsReady.load(std::memory_order_acquire)) return false;
-    bool kbd = false;
+void query_di_dev_flags(IDirectInputDevice8W* dev, bool& outIsKbd, bool& outCustomFmt) {
+    outIsKbd = false;
+    outCustomFmt = false;
+    if (!g_diCsReady.load(std::memory_order_acquire)) return;
     EnterCriticalSection(&g_diCs);
     for (const auto& d : g_devices) {
-        if (d.dev == dev) { kbd = d.isKeyboard; break; }
+        if (d.dev == dev) {
+            outIsKbd = d.isKeyboard;
+            outCustomFmt = d.hasCustomFormat;
+            break;
+        }
     }
     LeaveCriticalSection(&g_diCs);
-    return kbd;
+}
+
+inline void trigger_downshift_block_fx() {
+    g_tel.downshift_blocked_fx.store(true, std::memory_order_relaxed);
+    g_tel.overrev_protect_until_ms.store(GetTickCount64() + 950ULL, std::memory_order_relaxed);
+}
+
+// Filters DI buffered events while passing key/button releases (0x00) through so inputs never stick.
+void filter_di_keydown_events(DWORD cbObj, LPDIDEVICEOBJECTDATA rgdod, LPDWORD pdwInOut, DWORD flags,
+                              DWORD targetOfs, bool dropAllKeyDown)
+{
+    if (!rgdod || cbObj < sizeof(DIDEVICEOBJECTDATA) || !pdwInOut || *pdwInOut == 0) return;
+    DWORD keep = 0;
+    uint8_t* base = reinterpret_cast<uint8_t*>(rgdod);
+    for (DWORD i = 0; i < *pdwInOut; ++i) {
+        const auto* src = reinterpret_cast<const DIDEVICEOBJECTDATA*>(base + static_cast<size_t>(i) * cbObj);
+        bool isDown = (src->dwData & 0x80) != 0;
+        if (isDown && (dropAllKeyDown || src->dwOfs == targetOfs)) {
+            if (!dropAllKeyDown && (flags & DIGDD_PEEK) == 0) trigger_downshift_block_fx();
+            continue;
+        }
+        if (keep != i) std::memmove(base + static_cast<size_t>(keep) * cbObj, src, cbObj);
+        ++keep;
+    }
+    *pdwInOut = keep;
 }
 
 HRESULT STDMETHODCALLTYPE hkDevGetDeviceState(IDirectInputDevice8W* dev, DWORD cbData, LPVOID lpvData) {
     HRESULT hr = oDevGetDeviceState ? oDevGetDeviceState(dev, cbData, lpvData) : DI_OK;
     if (SUCCEEDED(hr) && !in_our_di_call() && !g_stopDi.load(std::memory_order_acquire)) {
-        if (is_keyboard_device(dev)) {
+        bool isKbd = false, hasCustomFmt = false;
+        query_di_dev_flags(dev, isKbd, hasCustomFmt);
+        if (isKbd) {
             if (g_tel.block_di_keyboard.load(std::memory_order_relaxed) && lpvData && cbData > 0) {
                 std::memset(lpvData, 0, cbData);
+            } else if (lpvData && cbData >= 256) {
+                auto* keys = reinterpret_cast<BYTE*>(lpvData);
+                static uint8_t s_prevKbdKeys[256] = {};
+                static std::atomic<bool> s_prevBlockedDik{false};
+                for (int k = 1; k < 256; ++k) {
+                    bool isDown  = (keys[k] & 0x80) != 0;
+                    bool wasDown = (s_prevKbdKeys[k] != 0);
+                    s_prevKbdKeys[k] = isDown ? 1 : 0;
+                    if (isDown && !wasDown && k != 0x01) { // ignore DIK_ESCAPE
+                        g_tel.last_di_kbd_ofs.store(k, std::memory_order_relaxed);
+                        g_tel.last_di_kbd_ms.store(GetTickCount64(), std::memory_order_release);
+                    }
+                }
+                if (g_tel.block_shift_down.load(std::memory_order_relaxed) && !g_tel.paused.load(std::memory_order_relaxed)) {
+                    int targetDik = g_tel.active_seq_down_dik.load(std::memory_order_relaxed);
+                    bool downNow = (targetDik >= 1 && targetDik < static_cast<int>(cbData) && (keys[targetDik] & 0x80) != 0);
+                    if (downNow) {
+                        if (!s_prevBlockedDik.exchange(true, std::memory_order_relaxed)) trigger_downshift_block_fx();
+                        keys[targetDik] &= static_cast<BYTE>(~0x80);
+                    } else {
+                        s_prevBlockedDik.store(false, std::memory_order_relaxed);
+                    }
+                } else {
+                    s_prevBlockedDik.store(false, std::memory_order_relaxed);
+                }
             }
             return hr;
         }
         inspect_device_state(dev, cbData, lpvData);
+        static std::atomic<bool>  s_prevJoyBlockedBtn{false};
+        static std::atomic<void*> s_blockedJoyDev{nullptr};
+        void* targetDev = g_tel.active_seq_down_dev.load(std::memory_order_relaxed);
+        bool devMatches = (targetDev == nullptr || targetDev == dev);
+        if (!hasCustomFmt && devMatches && lpvData &&
+            g_tel.block_shift_down.load(std::memory_order_relaxed) && !g_tel.paused.load(std::memory_order_relaxed))
+        {
+            int targetBtn = g_tel.active_seq_down_btn.load(std::memory_order_relaxed);
+            int maxBtns = (cbData >= sizeof(DIJOYSTATE2)) ? 128 : ((cbData >= sizeof(DIJOYSTATE)) ? 32 : 0);
+            if (targetBtn >= 1 && targetBtn <= maxBtns) {
+                BYTE* btns = (cbData >= sizeof(DIJOYSTATE2))
+                           ? reinterpret_cast<DIJOYSTATE2*>(lpvData)->rgbButtons
+                           : reinterpret_cast<DIJOYSTATE*>(lpvData)->rgbButtons;
+                if ((btns[targetBtn - 1] & 0x80) != 0) {
+                    s_blockedJoyDev.store(dev, std::memory_order_relaxed);
+                    if (!s_prevJoyBlockedBtn.exchange(true, std::memory_order_relaxed)) {
+                        trigger_downshift_block_fx();
+                    }
+                    btns[targetBtn - 1] &= static_cast<BYTE>(~0x80);
+                } else if (dev == s_blockedJoyDev.load(std::memory_order_relaxed)) {
+                    s_prevJoyBlockedBtn.store(false, std::memory_order_relaxed);
+                }
+            }
+        } else if (!g_tel.block_shift_down.load(std::memory_order_relaxed) || dev == s_blockedJoyDev.load(std::memory_order_relaxed)) {
+            s_prevJoyBlockedBtn.store(false, std::memory_order_relaxed);
+        }
         send_pure_ffb_on_input_thread(dev);
     }
     return hr;
@@ -1401,27 +1503,44 @@ HRESULT STDMETHODCALLTYPE hkDevGetDeviceState(IDirectInputDevice8W* dev, DWORD c
 HRESULT STDMETHODCALLTYPE hkDevGetDeviceData(IDirectInputDevice8W* dev, DWORD cbObj, LPDIDEVICEOBJECTDATA rgdod, LPDWORD pdwInOut, DWORD flags) {
     HRESULT hr = oDevGetDeviceData ? oDevGetDeviceData(dev, cbObj, rgdod, pdwInOut, flags) : DI_OK;
     if (SUCCEEDED(hr) && !in_our_di_call() && !g_stopDi.load(std::memory_order_acquire)) {
-        if (is_keyboard_device(dev)) {
-            if (g_tel.block_di_keyboard.load(std::memory_order_relaxed) &&
-                rgdod && cbObj >= sizeof(DIDEVICEOBJECTDATA) && pdwInOut && *pdwInOut > 0) {
-                // Only block new key-downs (0x80); always pass key-releases (0x00) through so throttle/brake never stick!
-                DWORD keep = 0;
-                uint8_t* base = reinterpret_cast<uint8_t*>(rgdod);
+        bool isKbd = false, hasCustomFmt = false;
+        query_di_dev_flags(dev, isKbd, hasCustomFmt);
+        if (isKbd) {
+            if (!g_tel.block_di_keyboard.load(std::memory_order_relaxed) && (flags & DIGDD_PEEK) == 0 &&
+                rgdod && cbObj >= sizeof(DIDEVICEOBJECTDATA) && pdwInOut && *pdwInOut > 0)
+            {
+                const uint8_t* base = reinterpret_cast<const uint8_t*>(rgdod);
                 for (DWORD i = 0; i < *pdwInOut; ++i) {
                     const auto* src = reinterpret_cast<const DIDEVICEOBJECTDATA*>(base + static_cast<size_t>(i) * cbObj);
-                    if ((src->dwData & 0x80) == 0) {
-                        if (keep != i) {
-                            std::memmove(base + static_cast<size_t>(keep) * cbObj, src, cbObj);
-                        }
-                        ++keep;
+                    if ((src->dwData & 0x80) != 0 && src->dwOfs >= 1 && src->dwOfs < 256 && src->dwOfs != 0x01) {
+                        g_tel.last_di_kbd_ofs.store(static_cast<int>(src->dwOfs), std::memory_order_relaxed);
+                        g_tel.last_di_kbd_ms.store(GetTickCount64(), std::memory_order_release);
                     }
                 }
-                *pdwInOut = keep;
+            }
+            if (g_tel.block_di_keyboard.load(std::memory_order_relaxed)) {
+                filter_di_keydown_events(cbObj, rgdod, pdwInOut, flags, 0, true);
+            } else if (g_tel.block_shift_down.load(std::memory_order_relaxed) && !g_tel.paused.load(std::memory_order_relaxed)) {
+                int targetDik = g_tel.active_seq_down_dik.load(std::memory_order_relaxed);
+                if (targetDik > 0) {
+                    filter_di_keydown_events(cbObj, rgdod, pdwInOut, flags, static_cast<DWORD>(targetDik), false);
+                }
             }
             return hr;
         }
         if (pdwInOut && *pdwInOut > 0 && (flags & DIGDD_PEEK) == 0) {
             inspect_device_data(dev, cbObj, rgdod, *pdwInOut);
+        }
+        void* targetDev = g_tel.active_seq_down_dev.load(std::memory_order_relaxed);
+        bool devMatches = (targetDev == nullptr || targetDev == dev);
+        if (!hasCustomFmt && devMatches &&
+            g_tel.block_shift_down.load(std::memory_order_relaxed) && !g_tel.paused.load(std::memory_order_relaxed))
+        {
+            int targetBtn = g_tel.active_seq_down_btn.load(std::memory_order_relaxed);
+            if (targetBtn >= 1 && targetBtn <= 128) {
+                constexpr DWORD kBtnBase = sizeof(LONG) * 8 + sizeof(DWORD) * 4;
+                filter_di_keydown_events(cbObj, rgdod, pdwInOut, flags, kBtnBase + static_cast<DWORD>(targetBtn - 1), false);
+            }
         }
         send_pure_ffb_on_input_thread(dev);
     }

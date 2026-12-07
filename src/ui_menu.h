@@ -3,9 +3,10 @@
 namespace ui_menu {
 
 struct MenuRuntimeState {
-    bool menu_open        = false;
-    bool binding_joy_btn  = false;
-    bool reset_hud_pos    = false;
+    bool menu_open              = false;
+    bool binding_joy_btn        = false;
+    bool binding_downshift_btn  = false;
+    bool reset_hud_pos          = false;
 };
 
 inline MenuRuntimeState g_ui;

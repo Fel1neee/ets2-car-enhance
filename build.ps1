@@ -1,7 +1,8 @@
 param(
     [string]$MingwBin = "D:\tools\llvm-mingw-20261117-ucrt-x86_64\bin",
     [string]$GamePluginsDir = "D:\Euro Truck Simulator 2\bin\win_x64\plugins",
-    [switch]$ForceRebuild
+    [switch]$ForceRebuild,
+    [switch]$NoDeploy
 )
 
 $ErrorActionPreference = "Stop"
@@ -78,7 +79,7 @@ $outDll = Join-Path $buildDir "ets2_car_enhance.dll"
 if ($LASTEXITCODE -ne 0) { throw "Linking ets2_car_enhance.dll failed!" }
 Write-Host "Built: $outDll"
 
-if (Test-Path $GamePluginsDir) {
+if (!$NoDeploy -and (Test-Path $GamePluginsDir)) {
     Copy-Item $outDll (Join-Path $GamePluginsDir "ets2_car_enhance.dll") -Force
     Write-Host "Deployed to: $GamePluginsDir"
 }

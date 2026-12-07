@@ -597,12 +597,20 @@ void poll_joy_and_hotkeys() {
     if (g_hwnd && GetForegroundWindow() != g_hwnd) return;
     bool wasOpen = ui_menu::g_ui.menu_open;
 
+    if (g_tel.config_dirty_async.exchange(false, std::memory_order_acquire)) {
+        save_config();
+    }
+
     bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
     bool alt  = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
     bool f6   = (GetAsyncKeyState(VK_F6) & 0x8000) != 0;
     bool ins  = (GetAsyncKeyState(VK_INSERT) & 0x8000) != 0;
     if (((f6 && alt && !ctrl) && !g_prevF6) || (ins && !alt && !ctrl && !g_prevIns)) {
         ui_menu::g_ui.menu_open = !ui_menu::g_ui.menu_open;
+        if (!ui_menu::g_ui.menu_open) {
+            ui_menu::g_ui.binding_joy_btn = false;
+            ui_menu::g_ui.binding_downshift_btn = false;
+        }
     }
     g_prevF6  = f6;
     g_prevIns = ins;
@@ -636,13 +644,40 @@ void poll_joy_and_hotkeys() {
         g_prevWheelBtnSeq = btnSeq;
         int diBtn = g_tel.dbg_last_wheel_btn.load(std::memory_order_relaxed);
         if (diBtn > 0) {
-            if (ui_menu::g_ui.binding_joy_btn) {
+            if (ui_menu::g_ui.menu_open && ui_menu::g_ui.binding_joy_btn) {
                 g_cfg.menu_joy_btn = diBtn;
                 ui_menu::g_ui.binding_joy_btn = false;
                 save_config();
+            } else if (ui_menu::g_ui.menu_open && ui_menu::g_ui.binding_downshift_btn) {
+                g_cfg.seq_down_joy_btn = diBtn;
+                g_cfg.seq_down_dik = 0;
+                g_tel.active_seq_down_btn.store(diBtn, std::memory_order_relaxed);
+                g_tel.active_seq_down_dev.store(g_tel.last_di_joy_dev.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                g_tel.active_seq_down_dik.store(0, std::memory_order_relaxed);
+                ui_menu::g_ui.binding_downshift_btn = false;
+                save_config();
             } else if (g_cfg.menu_joy_btn == diBtn) {
                 ui_menu::g_ui.menu_open = !ui_menu::g_ui.menu_open;
+                if (!ui_menu::g_ui.menu_open) {
+                    ui_menu::g_ui.binding_joy_btn = false;
+                    ui_menu::g_ui.binding_downshift_btn = false;
+                }
             }
+        }
+    }
+
+    // Optional keyboard capture when binding sequential downshift key in UI
+    if (ui_menu::g_ui.menu_open && ui_menu::g_ui.binding_downshift_btn) {
+        ULONGLONG kbMs = g_tel.last_di_kbd_ms.load(std::memory_order_acquire);
+        int kbOfs = g_tel.last_di_kbd_ofs.load(std::memory_order_relaxed);
+        if (kbOfs > 0 && kbMs > 0) {
+            g_cfg.seq_down_dik = kbOfs;
+            g_cfg.seq_down_joy_btn = 0;
+            g_tel.active_seq_down_dik.store(kbOfs, std::memory_order_relaxed);
+            g_tel.active_seq_down_btn.store(0, std::memory_order_relaxed);
+            g_tel.active_seq_down_dev.store(nullptr, std::memory_order_relaxed);
+            ui_menu::g_ui.binding_downshift_btn = false;
+            save_config();
         }
     }
 
@@ -665,7 +700,7 @@ void poll_joy_and_hotkeys() {
                     DWORD newlyPressed = j.dwButtons & ~g_prevJoyBtns[id];
                     g_prevJoyBtns[id] = j.dwButtons;
                     if (newlyPressed != 0) {
-                        if (ui_menu::g_ui.binding_joy_btn) {
+                        if (ui_menu::g_ui.menu_open && ui_menu::g_ui.binding_joy_btn) {
                             for (int b = 0; b < 32; ++b) {
                                 if (newlyPressed & (1u << b)) {
                                     g_cfg.menu_joy_btn = b + 1;
@@ -674,9 +709,26 @@ void poll_joy_and_hotkeys() {
                                     break;
                                 }
                             }
+                        } else if (ui_menu::g_ui.menu_open && ui_menu::g_ui.binding_downshift_btn) {
+                            for (int b = 0; b < 32; ++b) {
+                                if (newlyPressed & (1u << b)) {
+                                    g_cfg.seq_down_joy_btn = b + 1;
+                                    g_cfg.seq_down_dik = 0;
+                                    g_tel.active_seq_down_btn.store(b + 1, std::memory_order_relaxed);
+                                    g_tel.active_seq_down_dev.store(nullptr, std::memory_order_relaxed);
+                                    g_tel.active_seq_down_dik.store(0, std::memory_order_relaxed);
+                                    ui_menu::g_ui.binding_downshift_btn = false;
+                                    save_config();
+                                    break;
+                                }
+                            }
                         } else if (g_cfg.menu_joy_btn >= 1 && g_cfg.menu_joy_btn <= 32) {
                             if (newlyPressed & (1u << (g_cfg.menu_joy_btn - 1))) {
                                 ui_menu::g_ui.menu_open = !ui_menu::g_ui.menu_open;
+                                if (!ui_menu::g_ui.menu_open) {
+                                    ui_menu::g_ui.binding_joy_btn = false;
+                                    ui_menu::g_ui.binding_downshift_btn = false;
+                                }
                             }
                         }
                     }
@@ -692,6 +744,7 @@ void poll_joy_and_hotkeys() {
         oClipCursor(nullptr);
     } else if (wasOpen && !ui_menu::g_ui.menu_open) {
         ui_menu::g_ui.binding_joy_btn = false;
+        ui_menu::g_ui.binding_downshift_btn = false;
         g_tel.block_di_keyboard.store(false, std::memory_order_relaxed);
         save_config();
     }

@@ -12,7 +12,7 @@
 #include <cstring>
 #include "telemetry.h"
 
-#define PLUGIN_VERSION_STR "3.0.0"
+#define PLUGIN_VERSION_STR "3.1.0"
 #define PLUGIN_CONFIG_VERSION 3
 
 struct PluginConfig {
@@ -102,6 +102,9 @@ struct PluginConfig {
     bool  drift_mode           = false;
     float handbrake_strength   = 0.85f; // 0.3..1.3
     float wheel_lock_ffb       = 0.45f;
+    bool  downshift_protect    = true;  // sequential downshift over-rev protection
+    int   seq_down_joy_btn     = 0;     // 0=auto-learn, 1..128 wheel button
+    int   seq_down_dik         = 0;     // 0=auto-learn, 1..255 DIK scan code
 
     // [FFB] — Pure DirectInput8 FFB Mixer (stock preset enabled out of box)
     bool  ffb_enabled         = true;
@@ -580,6 +583,9 @@ inline void load_config() {
     g_cfg.drift_mode           = read_ini_int("Axle", "drift_mode", 0, g_ini_path) != 0;
     g_cfg.handbrake_strength   = clamp_cfg_f(read_ini_float("Axle", "handbrake_strength", 0.85f, g_ini_path), 0.30f, 1.30f);
     g_cfg.wheel_lock_ffb       = clamp_cfg_f(read_ini_float("Axle", "flat_spot", 0.45f, g_ini_path), 0.0f, 1.0f);
+    g_cfg.downshift_protect    = read_ini_int("Axle", "downshift_protect", 1, g_ini_path) != 0;
+    g_cfg.seq_down_joy_btn     = clamp_cfg_i(read_ini_int("Axle", "seq_down_joy_btn", 0, g_ini_path), 0, 128);
+    g_cfg.seq_down_dik         = clamp_cfg_i(read_ini_int("Axle", "seq_down_dik", 0, g_ini_path), 0, 255);
 
     int absRead = read_ini_int("UI", "abs_level", 6, g_ini_path);
     int espRead = read_ini_int("UI", "esp_level", 5, g_ini_path);
@@ -682,6 +688,9 @@ inline void save_config() {
     write_ini_float("Axle", "anti_pitch", s.anti_pitch, g_ini_path);
     write_ini_float("Axle", "weight_transfer", s.weight_transfer, g_ini_path);
     write_ini_float("Axle", "flat_spot", s.wheel_lock_ffb, g_ini_path);
+    write_ini_int("Axle", "downshift_protect", s.downshift_protect ? 1 : 0, g_ini_path);
+    write_ini_int("Axle", "seq_down_joy_btn", s.seq_down_joy_btn, g_ini_path);
+    write_ini_int("Axle", "seq_down_dik", s.seq_down_dik, g_ini_path);
 
     write_ini_int("FFB", "enabled", s.ffb_enabled ? 1 : 0, g_ini_path);
     write_ini_int("FFB", "invert", s.ffb_invert ? 1 : 0, g_ini_path);

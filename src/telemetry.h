@@ -289,6 +289,21 @@ struct TelemetryState {
     std::atomic<bool>     mod_strict_fwd{false};    // true when mod chassis explicitly reports front-only powered wheels
     std::atomic<bool>     mod_strict_rwd{false};    // true when mod chassis explicitly reports rear-only powered wheels
     std::atomic<float>    sdk_avg_wheel_radius{0.33f};
+
+    // v3.1 TC cut + Sequential Downshift Protection state
+    std::atomic<bool>     dbg_tc_cut_active{false};
+    std::atomic<bool>     block_shift_down{false};
+    std::atomic<bool>     downshift_blocked_fx{false};
+    std::atomic<uint64_t> overrev_protect_until_ms{0};
+    std::atomic<int>      last_di_joy_btn{0};
+    std::atomic<uint64_t> last_di_joy_btn_ms{0};
+    std::atomic<void*>    last_di_joy_dev{nullptr};
+    std::atomic<int>      last_di_kbd_ofs{0};
+    std::atomic<uint64_t> last_di_kbd_ms{0};
+    std::atomic<int>      active_seq_down_btn{0};
+    std::atomic<void*>    active_seq_down_dev{nullptr};
+    std::atomic<int>      active_seq_down_dik{0};
+    std::atomic<bool>     config_dirty_async{false};
 };
 
 inline TelemetryState g_tel;

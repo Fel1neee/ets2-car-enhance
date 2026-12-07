@@ -47,6 +47,7 @@ size_t            g_throttleOff   = 0; // dynamically verified against g_tel.thr
 bool              g_throttleVerified = false;
 int               g_throttleHits     = 0;
 size_t            g_throttleCandOff  = 0;
+std::atomic<float> g_tcThrottleCap   {1.0f};
 
 HANDLE            g_physThread    = nullptr;
 std::atomic<bool> g_stopPhys{false};
@@ -486,6 +487,15 @@ void __fastcall hkTruckStep(void* vehicle) {
             *pThr = targetT;
             swappedThr = true;
             launchAct = true;
+        } else {
+            float tcCap = g_tcThrottleCap.load(std::memory_order_relaxed);
+            if (cfg.assist_enabled && cfg.esp_level > 0 && !cfg.drift_mode &&
+                gear > 0 && tcCap < 0.99f && userThr > tcCap + 0.01f)
+            {
+                origThr = userThr;
+                *pThr = tcCap;
+                swappedThr = true;
+            }
         }
     }
     g_tel.dbg_launch_active.store(launchAct, std::memory_order_relaxed);
@@ -798,6 +808,9 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
 
     if (g_stopPhys.load(std::memory_order_relaxed) || !vehicle) return;
     if (nowPaused) {
+        g_tcThrottleCap.store(1.0f, std::memory_order_relaxed);
+        g_tel.dbg_tc_cut_active.store(false, std::memory_order_relaxed);
+        g_tel.block_shift_down.store(false, std::memory_order_relaxed);
         ffb_dinput_set_target_force(0.0f, 0.0f, 0.0f, false);
         return;
     }
@@ -958,7 +971,7 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
         rawGLong = clamp_f(rawGLong, -2.5f * 3.8f, 2.5f * 3.8f);
         rawGLat  = clamp_f(rawGLat,  -2.5f * 3.8f, 2.5f * 3.8f);
         float gAlpha = clamp_f(dt * 14.0f, 0.0f, 1.0f);
-        float fAlpha = clamp_f(dt / (0.068f + dt), 0.0f, 1.0f); // ~68ms filter suppresses high-speed PhysX bounce/hunting
+        float fAlpha = clamp_f(dt / (0.014f + dt), 0.0f, 1.0f); // 14ms minimal spike smoothing (no 68ms phase-lag pendulum!)
         s_gLongSmooth += (rawGLong - s_gLongSmooth) * gAlpha;
         s_gLatSmooth  += (rawGLat  - s_gLatSmooth)  * gAlpha;
         s_gLatFfb     += (rawGLat  - s_gLatFfb)     * fAlpha;
@@ -1169,17 +1182,21 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             float dv   = speedMps - v0;
             if (dv > 0.0f && vRef > 1.0f) {
                 float ratio = dv / vRef;
+                float bodyUpY = 1.0f - 2.0f * (q.x * q.x + q.z * q.z);
                 float gFactor = clamp_f(cfg.downforce_g_at_300 * (ratio * ratio), 0.0f, cfg.downforce_max_g);
-                if (linVel.y < -0.5f) gFactor *= clamp_f(1.0f + (linVel.y + 0.5f), 0.0f, 1.0f);
-                if (groundedWheels == 0) gFactor *= 0.35f;
+                if (bodyUpY < 0.35f) gFactor = 0.0f;
+                else if (groundedWheels == 0) gFactor *= 0.18f;
+                else if (groundedWheels < 4)  gFactor *= (0.72f + 0.28f * (static_cast<float>(groundedWheels) / 4.0f));
 
                 // Dirty air in tight slipstream reduces front aero (-18..22%) -> slight push
                 float effFrontPct = cfg.aero_front_pct * (1.0f - 0.20f * s_slipSmooth);
                 gFactor *= (1.0f - 0.12f * s_slipSmooth);
 
+                // Anti-bounce & crest stabilizer: never cut downforce on downhill slopes (linVel.y < 0);
+                // instead damp upward launch velocity (linVel.y > 0.16) on high-speed highway crests!
                 float bounceG = 0.0f;
-                if (cfg.anti_bounce > 0.001f && linVel.y > 0.25f) {
-                    bounceG = clamp_f(cfg.anti_bounce * (linVel.y - 0.25f), 0.0f, 0.40f);
+                if (cfg.anti_bounce > 0.001f && linVel.y > 0.16f && groundedWheels >= 1) {
+                    bounceG = clamp_f(cfg.anti_bounce * 1.35f * (linVel.y - 0.16f), 0.0f, 0.55f);
                 }
 
                 appliedG = gFactor + bounceG;
@@ -1194,6 +1211,17 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
                         float pitchNm = (mass * 9.81f * gFactor) * rearBias * 1.15f;
                         Vec3 pitchT = { pitchNm * rightX, 0.0f, pitchNm * rightZ };
                         applyTorque(actor, &pitchT);
+                    }
+                    // Crest nose-lift control when launching off a hill crest at high speed
+                    if (speedKmh > 95.0f && groundedWheels < 4 && linVel.y > 0.25f) {
+                        Vec3 avTmp = {0.0f, 0.0f, 0.0f};
+                        getAngVel(actor, &avTmp);
+                        float pRate = avTmp.x * rightX + avTmp.z * rightZ;
+                        if (pRate > 0.12f) {
+                            float crestStabNm = -mass * 9.81f * clamp_f((pRate - 0.12f) * 1.4f, 0.0f, 0.65f);
+                            Vec3 crestT = { crestStabNm * rightX, 0.0f, crestStabNm * rightZ };
+                            applyTorque(actor, &crestT);
+                        }
                     }
                 }
             }
@@ -1456,26 +1484,42 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
     if (doResetState) s_steerSmooth = 0.0f;
     s_steerSmooth += (steerRaw - s_steerSmooth) * clamp_f(dt * 8.0f, 0.0f, 1.0f);
 
-    // Shift-Lock state tracking (blocked on automatic/arcade!)
+    // Shift-Lock state tracking (blocked on automatic/arcade; supports multi-tick H-gate shifts through Neutral)
     ControlShifterType cst = static_cast<ControlShifterType>(g_tel.control_shifter.load(std::memory_order_relaxed));
     bool isManualShifter = (cst == ControlShifterType::Manual || cst == ControlShifterType::HShifter);
-    static int32_t s_slPrevGear = 0;
+    static int32_t s_slPrevNonZeroGear = 0;
+    static float   s_slArmTimer = 0.0f;
     static float   s_slTimer    = 0.0f;
-    if (doResetState) { s_slPrevGear = curGear; s_slTimer = 0.0f; }
-    if (s_slTimer > 0.0f) s_slTimer -= dt;
-    if (cfg.shifter_mode == static_cast<int>(ShifterMode::ShiftLock) && isManualShifter &&
-        curGear > 0 && s_slPrevGear > 0 && curGear < s_slPrevGear &&
-        curRpm > 4300.0f && throttle < 0.18f && speedKmh > 35.0f)
-    {
-        s_slTimer = 0.42f;
+    static float   s_slPeakMult = 1.0f;
+    if (doResetState) { s_slPrevNonZeroGear = (curGear > 0 ? curGear : 0); s_slArmTimer = 0.0f; s_slTimer = 0.0f; s_slPeakMult = 1.0f; }
+    if (s_slArmTimer > 0.0f) s_slArmTimer -= dt;
+    if (s_slTimer    > 0.0f) s_slTimer    -= dt;
+    bool allowShiftLock = isManualShifter && (cfg.shifter_mode == static_cast<int>(ShifterMode::ShiftLock) ||
+                                              cfg.shifter_mode == static_cast<int>(ShifterMode::Normal));
+    if (allowShiftLock && curGear > 0 && s_slPrevNonZeroGear > 0 && curGear < s_slPrevNonZeroGear) {
+        s_slArmTimer = 0.90f; // arm window while clutch engages
     }
-    s_slPrevGear = curGear;
+    if (allowShiftLock && s_slArmTimer > 0.0f && curGear > 0 && clutch < 0.55f && throttle < 0.22f && speedKmh > 25.0f) {
+        bool isStrictSL = (cfg.shifter_mode == static_cast<int>(ShifterMode::ShiftLock));
+        float rpmThresh = (rpmLim > 2500.0f ? rpmLim : 6800.0f) * (isStrictSL ? 0.52f : 0.72f);
+        if (curRpm > rpmThresh) {
+            s_slTimer    = isStrictSL ? 0.54f : 0.36f;
+            s_slPeakMult = isStrictSL ? 1.00f : 0.45f;
+            s_slArmTimer = 0.0f;
+        }
+    }
+    if (curGear != 0) s_slPrevNonZeroGear = (curGear > 0) ? curGear : 0;
     bool shiftLockAct = (s_slTimer > 0.02f);
     g_tel.dbg_shiftlock_active.store(shiftLockAct, std::memory_order_relaxed);
 
     // Track hydro-handbrake activation strictly when Drift Mode & Hydro Handbrake is enabled
     bool hbActive = cfg.drift_mode && pBrake && speedKmh > 12.0f && groundedWheels >= 2;
     g_tel.dbg_handbrake_active.store(hbActive, std::memory_order_relaxed);
+
+    g_tel.active_seq_down_btn.store(cfg.seq_down_joy_btn, std::memory_order_relaxed);
+    g_tel.active_seq_down_dik.store(cfg.seq_down_dik, std::memory_order_relaxed);
+    static float s_tcCapSmooth = 1.0f;
+    if (doResetState) s_tcCapSmooth = 1.0f;
 
     float diffBiasNm = 0.0f;
 
@@ -1604,12 +1648,102 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             else { fLongDemand += eff * 0.40f + fSpinBonus * 0.45f; rLongDemand += eff * 0.62f + rSpinBonus * 0.60f; }
         }
 
+        // Sequential Downshift Protection: self-learn gear ratios & auto-capture shift-down key/button
+        static float   s_gearRatio[13] = {};
+        static int32_t s_dsPrevGear    = 0;
+        if (doResetState) {
+            std::memset(s_gearRatio, 0, sizeof(s_gearRatio));
+            s_dsPrevGear = curGear;
+        }
+        float driveWhlAvg = (activeDrive == DriveType::FWD) ? frontWhlAvg : rearWhlAvg;
+        if (curGear >= 1 && curGear <= 12 && clutch < 0.08f && vLong > 3.5f && curRpm > 900.0f &&
+            std::fabs(driveWhlAvg - vLong) < 1.2f)
+        {
+            float instRatio = curRpm / vLong;
+            if (instRatio > 15.0f && instRatio < 1200.0f) {
+                if (s_gearRatio[curGear] < 1.0f) s_gearRatio[curGear] = instRatio;
+                else s_gearRatio[curGear] += (instRatio - s_gearRatio[curGear]) * clamp_f(dt * 4.0f, 0.0f, 0.25f);
+            }
+        }
+        int effDownBtn = cfg.seq_down_joy_btn;
+        int effDownDik = cfg.seq_down_dik;
+        if (cst == ControlShifterType::Manual && curGear >= 1 && s_dsPrevGear > curGear &&
+            effDownBtn == 0 && effDownDik == 0)
+        {
+            ULONGLONG nowDsMs = GetTickCount64();
+            ULONGLONG jbMs  = g_tel.last_di_joy_btn_ms.load(std::memory_order_acquire);
+            int       jbId  = g_tel.last_di_joy_btn.load(std::memory_order_relaxed);
+            void*     jbDev = g_tel.last_di_joy_dev.load(std::memory_order_relaxed);
+            ULONGLONG kbMs  = g_tel.last_di_kbd_ms.load(std::memory_order_acquire);
+            int       kbId  = g_tel.last_di_kbd_ofs.load(std::memory_order_relaxed);
+            ULONGLONG jbAge = (nowDsMs >= jbMs) ? (nowDsMs - jbMs) : 0ULL;
+            ULONGLONG kbAge = (nowDsMs >= kbMs) ? (nowDsMs - kbMs) : 0ULL;
+            bool jbValid = (jbId > 0 && jbMs > 0 && jbAge <= 320ULL);
+            // Ignore common WASD driving keys during passive keyboard auto-learn (explicit UI Bind still accepts any key)
+            bool kbIsWasd = (kbId == 0x11 || kbId == 0x1E || kbId == 0x1F || kbId == 0x20);
+            bool kbValid = (kbId > 0 && kbMs > 0 && kbAge <= 320ULL && !kbIsWasd);
+            if (jbValid && (!kbValid || jbMs >= kbMs)) {
+                if (g_cfgCsInit) EnterCriticalSection(&g_cfgCs);
+                g_cfg.seq_down_joy_btn = jbId;
+                if (g_cfgCsInit) LeaveCriticalSection(&g_cfgCs);
+                g_tel.active_seq_down_btn.store(jbId, std::memory_order_relaxed);
+                g_tel.active_seq_down_dev.store(jbDev, std::memory_order_relaxed);
+                g_tel.config_dirty_async.store(true, std::memory_order_release);
+            } else if (kbValid) {
+                if (g_cfgCsInit) EnterCriticalSection(&g_cfgCs);
+                g_cfg.seq_down_dik = kbId;
+                if (g_cfgCsInit) LeaveCriticalSection(&g_cfgCs);
+                g_tel.active_seq_down_dik.store(kbId, std::memory_order_relaxed);
+                g_tel.config_dirty_async.store(true, std::memory_order_release);
+            }
+        }
+        s_dsPrevGear = curGear;
+        bool blockDownNow = false;
+        if (cfg.downshift_protect && cst == ControlShifterType::Manual && curGear > 1 && speedKmh > 12.0f) {
+            int nextG = curGear - 1;
+            float predRpm = (nextG <= 12 && s_gearRatio[nextG] > 1.0f)
+                          ? (vLong * s_gearRatio[nextG])
+                          : ((curGear <= 12 && s_gearRatio[curGear] > 1.0f) ? (curRpm * 1.38f) : 0.0f);
+            float maxSafe = (rpmLim > 2500.0f ? rpmLim : 6800.0f) * 0.96f;
+            if (predRpm > maxSafe) blockDownNow = true;
+        }
+        g_tel.block_shift_down.store(blockDownNow, std::memory_order_relaxed);
+
+        // Strong TC engine throttle cut (especially strict & unmistakable on levels 7..10!)
+        float targetTcCap = 1.0f;
+        if (cfg.assist_enabled && cfg.esp_level > 0 && !cfg.drift_mode && curGear > 0 &&
+            clutch < 0.70f && throttle > 0.08f && speedKmh > 12.0f)
+        {
+            float lvlNorm = clamp_f(static_cast<float>(cfg.esp_level - 1) / 9.0f, 0.0f, 1.0f);
+            float drvSlip = (activeDrive == DriveType::FWD)
+                          ? (frontWhlAvg - vLong)
+                          : ((activeDrive == DriveType::RWD) ? (rearWhlAvg - vLong)
+                                                             : std::fmaxf(frontWhlAvg - vLong, rearWhlAvg - vLong));
+            float slipThresh = 4.2f - lvlNorm * 3.55f; // 4.2m/s (lvl1) -> 1.8m/s (lvl7) -> 0.65m/s (lvl10)
+            float angleThresh = cfg.esp_allow_slip_deg + 1.5f;
+            float spinEx  = (drvSlip > slipThresh) ? clamp_f((drvSlip - slipThresh) / (2.8f - 1.5f * lvlNorm), 0.0f, 1.0f) : 0.0f;
+            float slideEx = (absSlip > angleThresh && speedKmh > 24.0f) ? clamp_f((absSlip - angleThresh) / (7.0f - 3.5f * lvlNorm), 0.0f, 1.0f) : 0.0f;
+            float tcDemand = clamp_f(std::fmaxf(spinEx, slideEx * (0.45f + 0.55f * lvlNorm)), 0.0f, 1.0f);
+            if (tcDemand > 0.02f) {
+                float floorCap = (cfg.esp_level >= 7)
+                               ? (0.30f - clamp_f(static_cast<float>(cfg.esp_level - 6) / 4.0f, 0.0f, 1.0f) * 0.24f) // 0.24..0.06
+                               : (0.72f - lvlNorm * 0.45f); // 0.72..0.45
+                targetTcCap = clamp_f(1.0f - tcDemand * (1.0f - floorCap), floorCap, 1.0f);
+            }
+        }
+        float tcRate = (targetTcCap < s_tcCapSmooth) ? clamp_f(dt * 28.0f, 0.0f, 1.0f) : clamp_f(dt * 5.5f, 0.0f, 1.0f);
+        s_tcCapSmooth += (targetTcCap - s_tcCapSmooth) * tcRate;
+        g_tcThrottleCap.store(s_tcCapSmooth, std::memory_order_relaxed);
+        bool tcCutNow = (s_tcCapSmooth < 0.90f);
+        g_tel.dbg_tc_cut_active.store(tcCutNow, std::memory_order_relaxed);
+        if (tcCutNow) g_tel.dbg_esp_active.store(true, std::memory_order_relaxed);
+
         // Hydro-handbrake & Shift-Lock longitudinal lock demand on rear/driven axle
         if (hbActive) rLongDemand += 0.95f * cfg.handbrake_strength;
         if (shiftLockAct) {
-            float decay = clamp_f(s_slTimer / 0.42f, 0.0f, 1.0f);
-            if (activeDrive == DriveType::FWD) fLongDemand += 0.65f * decay;
-            else                               rLongDemand += 0.78f * decay;
+            float decay = clamp_f(s_slTimer / 0.54f, 0.0f, 1.0f) * s_slPeakMult;
+            if (activeDrive == DriveType::FWD) fLongDemand += 0.72f * decay;
+            else                               rLongDemand += 0.88f * decay;
         }
 
         float kamm = cfg.kamm_strength;
@@ -1751,15 +1885,25 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             netLatG     += steerSign * hbKick * 0.15f;
             kammState = 5;
         }
-        // Shift-Lock braking torque on downshift
+        // Shift-Lock braking torque & direct driven-wheel slow-down on aggressive downshift
         if (shiftLockAct) {
-            float decay = clamp_f(s_slTimer / 0.42f, 0.0f, 1.0f);
-            float slDragN = mass * 9.81f * 0.16f * decay;
+            float decay = clamp_f(s_slTimer / 0.54f, 0.0f, 1.0f) * s_slPeakMult;
+            float slDragN = mass * 9.81f * 0.22f * decay;
             Vec3 slF = { -fwdX * slDragN, 0.0f, -fwdZ * slDragN };
             ensure_awake();
             applyCentralForce(actor, &slF);
-            if (steerAbs > 0.05f && activeDrive != DriveType::FWD) {
-                netYawAccel += steerSign * 0.85f * decay * clamp_f(steerAbs, 0.0f, 1.0f);
+            if (g_angVelVerified && rawAngArr && vLong > 5.0f) {
+                float slowMul = 1.0f - clamp_f(decay * dt * 10.0f, 0.0f, 0.24f);
+                if (activeDrive == DriveType::FWD) {
+                    if (wheelGroundF[0] > 0.5f) rawAngArr[cornerIdx[0]] *= slowMul;
+                    if (wheelGroundF[1] > 0.5f) rawAngArr[cornerIdx[1]] *= slowMul;
+                } else {
+                    if (wheelGroundF[2] > 0.5f) rawAngArr[cornerIdx[2]] *= slowMul;
+                    if (wheelGroundF[3] > 0.5f) rawAngArr[cornerIdx[3]] *= slowMul;
+                }
+            }
+            if (steerAbs > 0.04f && activeDrive != DriveType::FWD) {
+                netYawAccel += steerSign * 0.95f * decay * clamp_f(steerAbs, 0.0f, 1.0f);
                 kammState = 5;
             }
         }
@@ -1793,6 +1937,11 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             else if (brake >= 0.10f && brake <= 0.68f && steerAbs > 0.05f && frontFrac > 0.53f) kammState = 3;
             else if (absF > 4.0f || absR > 4.0f)             kammState = 1;
         }
+    } else {
+        s_tcCapSmooth = 1.0f;
+        g_tcThrottleCap.store(1.0f, std::memory_order_relaxed);
+        g_tel.dbg_tc_cut_active.store(false, std::memory_order_relaxed);
+        g_tel.block_shift_down.store(false, std::memory_order_relaxed);
     }
 
     g_tel.dbg_tire_grip.store(reportGrip, std::memory_order_relaxed);
@@ -1889,8 +2038,8 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
 
         float instSteerVel = clamp_f((steerRaw - s_prevSteerForVel) / dt, -25.0f, 25.0f);
         s_prevSteerForVel  = steerRaw;
-        s_steerVelSmooth  += (instSteerVel - s_steerVelSmooth) * clamp_f(dt / (0.014f + dt), 0.0f, 1.0f);
-        s_wyClean         += (wy - s_wyClean) * clamp_f(dt / (0.068f + dt), 0.0f, 1.0f);
+        s_steerVelSmooth  += (instSteerVel - s_steerVelSmooth) * clamp_f(dt / (0.006f + dt), 0.0f, 1.0f);
+        s_wyClean         += (wy - s_wyClean) * clamp_f(dt / (0.012f + dt), 0.0f, 1.0f); // 12ms minimal smoothing — eliminates 68ms phase-lag pendulum!
 
         // 3.5 Hz AC-coupled High-Pass suspension asymmetry + symmetric seam bumps
         float hpAlpha    = clamp_f(dt / (0.045f + dt), 0.0f, 1.0f);
@@ -1939,14 +2088,13 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             float slideW = s_overSatLP;
 
             float ovMult        = clamp_f(0.45f + 0.55f * (cfg.ffb_oversteer_sat * 0.01f), 0.20f, 1.35f);
-            // High-speed on-center steering compliance (>50 km/h): keeps straight-line center rock-solid at 100% DD gain
-            // while releasing ~95-99% full force smoothly in corners (>0.4G / >1.5 deg) so weak wheels stay strong!
+            // Smooth linear-progressive on-center feel (>50 km/h) with NO cliff at +-1.5 deg that kicks a DD wheel into pendulum oscillation!
             float spdHigh       = clamp_f((speedKmh - 50.0f) / 90.0f, 0.0f, 1.0f);
-            float latNorm0      = std::fabs(cleanLatG) / 0.38f;
-            float latCenterSoft = 0.28f + 0.72f * (latNorm0 * latNorm0 / (latNorm0 * latNorm0 + 0.45f));
+            float latNorm0      = std::fabs(cleanLatG) / 0.45f;
+            float latCenterSoft = 0.58f + 0.42f * (latNorm0 * latNorm0 / (latNorm0 * latNorm0 + 0.65f));
             float latCenterGain = 1.0f - spdHigh * (1.0f - latCenterSoft);
-            float slpNorm0      = std::fabs(repFrontSlip) / 1.2f;
-            float slpCenterSoft = 0.35f + 0.65f * (slpNorm0 * slpNorm0 / (slpNorm0 * slpNorm0 + 0.35f));
+            float slpNorm0      = std::fabs(repFrontSlip) / 1.5f;
+            float slpCenterSoft = 0.65f + 0.35f * (slpNorm0 * slpNorm0 / (slpNorm0 * slpNorm0 + 0.65f));
             float slpCenterGain = 1.0f - spdHigh * (1.0f - slpCenterSoft);
 
             float latLoadTorque = (0.48f * std::tanh(cleanLatG / 1.45f) * latSpeedRamp * latCenterGain) * (1.0f - 0.42f * slideW);
@@ -2009,16 +2157,16 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             s_whlAsymLP += (targetWhlAsym - s_whlAsymLP) * clamp_f(dt / (0.045f + dt), 0.0f, 1.0f);
             float whlAsym = s_whlAsymLP;
 
-            // E) Continuous Hydraulic CSP Gyro (zero deadband so micro-oscillations at center are damped!) + Native HW Damper
+            // E) Continuous Hydraulic CSP Gyro (fast 0-lag precession kills 23Nm pendulum oscillation!) + Native HW Damper
             float wheelSpinRad = speedMps / clamp_f(cfg.wheel_radius_m, 0.26f, 0.46f);
-            float gyroScale    = clamp_f(wheelSpinRad * 0.00068f * clamp_f(cfg.ffb_sat_gain * 0.01f, 0.50f, 1.5f), 0.0f, 0.085f);
+            float gyroScale    = clamp_f(wheelSpinRad * 0.00145f * clamp_f(cfg.ffb_sat_gain * 0.01f, 0.50f, 1.5f), 0.0f, 0.22f);
             float cleanSteerVel = s_steerVelSmooth;
 
             float dampNorm   = clamp_f(cfg.ffb_damper / 60.0f, 0.0f, 1.0f);
             float parkWeight = (1.0f - clamp_f(speedKmh / 18.0f, 0.0f, 1.0f)) *
                                clamp_f(cfg.tire_width_mm / 235.0f, 0.80f, 1.30f) * (0.55f + 0.45f * ffb_fSurfAvg);
             float ogDampScale   = (cfg.ffb_overall_gain > 1.0f) ? clamp_f(cfg.ffb_overall_gain * 0.01f, 0.45f, 1.40f) : 0.0f;
-            float hiSpdStab     = clamp_f((speedKmh - 65.0f) / 110.0f, 0.0f, 1.0f) * 650.0f * ogDampScale;
+            float hiSpdStab     = clamp_f((speedKmh - 60.0f) / 100.0f, 0.0f, 1.0f) * 950.0f * ogDampScale;
             int hwDamperCoeff   = (cfg.ffb_damper > 0.2f && cfg.ffb_overall_gain > 1.0f)
                                 ? static_cast<int>(clamp_f(cfg.ffb_damper * 165.0f * (0.65f + 0.35f * clamp_f(speedKmh / 160.0f, 0.0f, 1.0f)) * ogDampScale + hiSpdStab,
                                                            0.0f, 7500.0f))
