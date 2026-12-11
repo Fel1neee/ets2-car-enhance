@@ -4,48 +4,34 @@
 
 # 🏎️ ETS2 Car Enhance `v3.2.0`
 
+**Native C++17 / DirectX 11 plugin transforming Euro Truck Simulator 2 passenger-car mods into a raw sim-grade driving simulator with Pure 500 Hz DirectInput8 FFB.**  
 **Нативный C++17 / DirectX 11 плагин, превращающий физику легковых модов в Euro Truck Simulator 2 в честный автосимулятор с чистым 500 Hz DirectInput8 FFB.**
 
 [![Release](https://img.shields.io/github/v/release/Fel1neee/ets2-car-enhance?style=for-the-badge&color=00b4d8&label=Release)](https://github.com/Fel1neee/ets2-car-enhance/releases/latest)
+[![Stars](https://img.shields.io/github/stars/Fel1neee/ets2-car-enhance?style=for-the-badge&color=f5b301&label=Star%20%E2%AD%90)](https://github.com/Fel1neee/ets2-car-enhance/stargazers)
 [![Platform](https://img.shields.io/badge/ETS2-Win64_%7C_DX11-1f6feb?style=for-the-badge)](https://github.com/Fel1neee/ets2-car-enhance)
-[![FFB](https://img.shields.io/badge/DirectInput8-500_Hz_Pure_FFB-f77f00?style=for-the-badge)](#-4-отдача-руля-steering-ffb-mixer)
-[![Language](https://img.shields.io/badge/UI-RU_%2F_EN-2ea043?style=for-the-badge)](#-7-настройки-оверлей-и-диагностика-settings)
+[![FFB](https://img.shields.io/badge/DirectInput8-500_Hz_Pure_FFB-f77f00?style=for-the-badge)](#-4-steering-ffb-mixer-en)
 [![Showcase](https://img.shields.io/badge/YouTube-Demo_Video-ff0000?style=for-the-badge&logo=youtube)](https://youtu.be/fdftGOgZvSk)
 
-[✨ Что нового в v3.2.0](#-что-нового-в-v320) •
-[🧩 Архитектура](#-как-это-работает) •
-[📖 Полный разбор ВСЕХ меню и состояний](#-полная-энциклопедия-меню-и-состояний) •
-[⚙️ Настройки в ETS2](#️-эталонные-ползунки-внутри-ets2) •
-[🚀 Установка](#-установка-клавиши-и-сборка) •
-[🇬🇧 English](#-english-summary)
+**Language / Язык:** [🇬🇧 Full English Guide](#-english-documentation) • [🇷🇺 Полный гайд на русском](#-русская-документация)
 
 </div>
 
 ---
 
 > [!IMPORTANT]
-> **Строго под руль с FFB и педали:** в плагине **нет аркадных помощников под стики геймпада и кнопочное подруливание**. При игре на клавиатуре или геймпаде работает вся физика без искусственных смягчений.
+> **⭐ Star the Repo & Send Feedback (500+ Installs → ATS Port!):**  
+> - **EN:** Over **500+ installs**, yet almost nobody has left clear, detailed driving feedback! If you like the plugin, please **drop a ⭐ Star** at the top-right and share honest feedback (what car mods you run, wheel base, bugs, or feel) on **Discord: `fel1neee`** (or GitHub Issues). Real user feedback directly drives fixes and the upcoming **American Truck Simulator (ATS) port**!  
+> - **RU:** Плагин поставили уже **500+ раз**, а внятного фидбека от вас почти ноль — пара человек отписались и тишина. Если мод зашёл — **влепи ⭐ Star репозиторию** сверху справа и напиши нормальный отзыв в **Discord: `fel1neee`** (на каких тачках/рулях катаешь, что круто, где косяки). Ваш фидбек напрямую нужен для развития физики и **портирования плагина на American Truck Simulator (ATS)**!
 
 > [!NOTE]
-> **Грузовики и TruckersMP в безопасности:** на тягачах (`> 4` колёс, дизельный лимит RPM или марки грузовиков) плагин автоматически уходит в полный байпас. При обнаружении **TruckersMP** хуки в память физики безопасно отключаются.
+> **Test Rig & Target Hardware / Тестовый стенд и управление:**  
+> - **EN:** Developed and calibrated live on a **Simagic Alpha U (23 Nm Direct Drive)** wheel base + **Alien Zadrotti** pedals. Built strictly for **FFB steering wheels + pedals** — zero arcade controller/keyboard steering assists. Trucks (`>4` wheels / diesel RPM / truck brands) automatically enter full bypass, and memory physics hooks stay disabled in **TruckersMP**.  
+> - **RU:** Вся физика и FFB откалиброваны на боевом риге **Simagic Alpha U (23 Нм Direct Drive)** и педалях **Alien Zadrotti**. Плагин сделан **строго под руль с FFB и педали** — без аркадных помощников для геймпадов/клавы. На грузовиках включается полный авто-байпас, а в **TruckersMP** хуки физики безопасно пропускаются.
 
 ---
 
-## ✨ Что нового в `v3.2.0`
-
-- **🛑 Честный срез родных тормозов без конфликта с КПП (`+0x5c8` вместо `+0x730`):** раньше обнуление педали тормоза для движка ослепляло коробку и сцепление ETS2 — на скорости `< 45 км/ч` в 1-й/задней передаче автомат тянул машину вперёд на `~0.35 G` прямо против тормозов. Теперь плагин обнуляет только максимальный тормозной момент на колёсах (`wheel_max_brake_torque`), оставляя педаль видимой для КПП — полные `~0.96 G` торможения сохраняются вплоть до остановки, а порог **ABS** опущен с `6.0` до `2.5 км/ч`.
-- **⚙️ Открытый дифференциал (`Open`) по умолчанию везде:** убран навязанный `LSD` с пресетов `Sport` и `Supercar` — теперь на любой новой машине изначально стоит честный открытый дифф.
-- **🧭 Исправление привода в режиме `Auto`:** если в `.scs`-моде автор перепутал ведущую ось (например, указал `RWD` у полноприводного гиперкара), а встроенная база или Wikipedia определила реальный привод — режим `Auto` теперь сам переключает ведущие оси ETS2.
-- **🎡 Побеждена осцилляция руля — идеальный FFB на любых тачках (500 Hz DirectInput8):**
-  - **Ноль паразитной раскачки («маятника»):** убраны рваные возвратные костыли и лагающие фоллбэки, ось руля читается на реальных `1 kHz` (включая связки, где ось и мотор на разных DI-устройствах), убраны суб-миллисекундные пики скорости в батчах DI8, а крен кузова больше не вызывает дрожь на входе в поворот (`>11 Hz` фильтр только для реальных кочек/стыков). Руль идёт ровно и собрано даже на «кривых» сторонних модах, где раньше колбасило при малейшем повороте.
-  - **«Каменный» руль на скорости + провал при сносе:** с ростом скорости (`30 → 150 → 300+ км/ч`) рейка и демпфер естественно наливаются плотным усилием, а при потере зацепа передка / блокировке шин усилие **физически разгружается** — снос чувствуешь руками сразу, а при начале движения из вывернутого положения руль возвращается в центр по честному кастеру, а не тянет сам в сторону поворота.
-  - **Чистая рейка из коробки:** фоновые вибро-эффекты `Scrub` и `Engine Resonance` по умолчанию сброшены в `0%`.
-- **🚛 Безопасность с прицепом:** при подключённом прицепе (`has_trailer`) торможение автоматически возвращается под контроль ETS2 для корректного торможения осей прицепа.
-- **🏁 Ребаланс шин, прижима и электроники:** `Слик 1.24`, `Полуслик 1.04`, `Дорожная 0.84`; потолок прижима суперкара приведён к реальным `0.28 G` (старт `90 км/ч`); усилены пороги отсечки тяги `TC/ESP`.
-
----
-
-## 🧩 Как это работает
+## 🧩 Architecture / Как это работает
 
 ```mermaid
 flowchart LR
@@ -62,11 +48,277 @@ flowchart LR
 
 ---
 
-## 📖 Полная энциклопедия меню и состояний
+<a id="-english-documentation"></a>
+## 🇬🇧 English Documentation
+
+### ✨ What's New in `v3.2.0`
+
+- **🎡 Wheel Oscillation Eliminated — Clean 500 Hz FFB on Any Car Mod:**
+  - **Zero steering pendulum / snapback oscillation:** Removed discontinuous `returnAssist` / `centerOscBoost` crutches and lagged velocity fallbacks; steering velocity is sampled at true `1 kHz` (including split setups where axis and FFB motor live on separate DI devices), sub-millisecond velocity spikes in multi-packet DI8 batches are eliminated, and the `>11 Hz` impact filter strips chassis body-roll buzz out of turn-in. Steering now stays rock-solid even on quirky third-party car mods that previously oscillated on slight inputs.
+  - **Speed-progressive rack weight + physical understeer drop + true caster return:** Steering rack tension and hardware damper naturally firm up with speed (`30 → 150 → 300+ km/h` — solid planted feel on highways, no dead center float). When front tires wash out or lock up, pneumatic trail physically collapses so the wheel **goes lighter** instead of staying artificially stiff. Moving off from lock returns smoothly toward center via true caster rather than pulling further into the turn.
+  - **Clean rack out of the box:** Canned `Scrub` and `Engine Resonance` defaults are set to `0%`.
+- **🛑 Clean Native Brake Cutoff (`+0x5c8` instead of `+0x730`):** Previously zeroing `effective_brake` blinded ETS2's clutch and `Automatic` gearbox logic — below `45 km/h` in `1st` / `Reverse` gear the transmission actively pushed `~0.35 G` forward against our brakes. Now the plugin scales only `wheel_max_brake_torque` (`+0x5c8`) during ETS2's physics step while leaving the pedal signal intact for gearbox/clutch disengagement. Full `~0.96 G` braking is preserved all the way to a stop, and **ABS** active floor drops from `6.0` to `2.5 km/h`.
+- **⚙️ `Open Diff` Default Everywhere:** Removed forced `LSD` defaults from `Sport` & `Supercar` class presets — every new car now starts on an honest `Open` differential unless switched or saved to a profile.
+- **🧭 Smart `Auto` Drivetrain Correction:** If a `.scs` mod has the wrong native axle layout (e.g. `RWD` on an AWD supercar) and the built-in 63-car registry or Wikipedia knows the real layout, `Auto` mode now actively overrides ETS2 powered axles (`vdata + 0x520`).
+- **🚛 Trailer Braking Safety (`has_trailer`):** Automatically restores native ETS2 braking while hauling a trailer so trailer axles stay balanced.
+- **🏁 Tire, Aero & Electronics Rebalance:** Updated tire grip (`Slick 1.24`, `Semi-Slick 1.04`, `Street 0.84`), calibrated Supercar downforce ceiling to an honest `0.28 G` (`>90 km/h`), sharpened TC throttle cut, and updated recommended ETS2 sliders (`Truck Stability / Suspension Stiffness 75–100%`, `Steering Sensitivity 100%`).
+
+---
+
+### 📖 Complete Encyclopedia of Every Menu, Setting & State (EN)
+
+Toggle the overlay anytime with **`Insert`**, **`Alt + F6`**, or your bound **Wheel Button** (`1–128`). Settings auto-save cleanly to `ets2_car_enhance.ini` on close.
+
+#### Quick Menu Map
+| Section | Covers |
+|---|---|
+| [Header & Car Strip](#-header--active-car-strip-en) | Navigation, `EN/RU` language toggle, auto-detected class/drivetrain, per-car `.ini` profile saving |
+| [Mini-HUD Overlay](#-mini-hud-telemetry-overlay-en) | Steering bar, `CLIP!`, `ABS/TC`, `C/B/T/H` pedals, 4-corner tire/brake thermals, chassis map, `G-Meter`, `Shift-Light` |
+| [1. Tires](#-1-tires--road-conditions-en) | 4 compounds, thermal windows, width/staggered rear, wheel radius, 4 weather states, 5 SDK road surfaces |
+| [2. Aerodynamics](#-2-body-aerodynamics--slipstream-en) | Live wind-tunnel viewport, 4 body silhouettes, `Cd`, aero `F/R` balance, traffic slipstream draft |
+| [3. Brakes](#-3-brakes--thermal-fade-en) | 4 rotor tiers (`Cast Iron` to `Carbon-Ceramic`), cold bite, thermal fade, bias `F/R`, pedal force |
+| [4. Steering FFB Mixer](#-4-steering-ffb-mixer-en) | 500 Hz DI8 status, `CLIP!` bar, invert, stock reset, and all 10 FFB mixer sliders |
+| [5. Suspension](#-5-suspension-weight--coilovers-en) | 3 presets (`Comfort / Sport / Track`), curb & bump stabilization, 5 suspension sliders, static F/R weight |
+| [6. System & Diff](#-6-system-differential--drivetrain-en) | `ABS OFF/1–10`, `TC/ESP OFF/1–10`, `Open / 1.5–2 Way LSD / Welded`, `FWD/RWD/AWD`, `Shift-Lock / Rev-Match`, Over-Rev Guard, `Launch Control`, `Drift & Hydro Handbrake` |
+| [7. Settings](#-7-settings-overlays--diagnostics-en) | Themes, Mini-HUD modes/scale, Motion Blur, wheel button binder, network access, module kill-switches & counters |
+| [8. Car Spec Lookup & Updates](#-8-car-spec-lookup--updates-en) | GitHub updater, 63+ car DB + Wikipedia parser, manual overrides & profile export |
+| [9. Activities](#-9-activities-en) | Reserved slot (`COMING SOON`) |
+
+---
+
+#### 🔝 Header & Active Car Strip (EN)
+
+| Control | Function & Behavior |
+|---|---|
+| **`<` Back** | Returns from any sub-page back to the `3×3` Hydrogen Hub. |
+| **Title `ETS2 CAR ENHANCE v3.2.0`** | Shows active plugin build. |
+| **`EN` / `RU`** | Instantly switches the entire UI & tooltips between English and Russian without restarting ETS2. |
+| **`×` Close** | Closes the menu, releases cursor capture, and auto-saves `ets2_car_enhance.ini`. |
+| **Active Car Strip** | Displays current mod name, auto-detected class (`Civilian / Sport / Supercar / Truck`), active drivetrain (`FWD / RWD / AWD`), and profile state (`Profile: Default` vs `Profile: ON`). |
+| **`Save Profile`** | Writes a dedicated per-car config to `plugins/profiles/<slug>.ini`. Loading that car later restores its exact tires, brakes, aero, suspension, diff, and specs *(while `Overall Gain` is preserved globally if switching between cars without profiles)*. |
+
+---
+
+#### 📊 Mini-HUD Telemetry Overlay (EN)
+
+Rendered over the game world; drag it anywhere with your mouse while the main menu is open.
+
+| HUD Zone | Indicator / State | Live Meaning |
+|---|---|---|
+| **Top Bar** | **Steering Strip & `CLIP!`** | Dot & fill track live steering angle left/right of center. When FFB output hits clipping, the bar & side indicators flash **red** (`CLIP!`). |
+| **Left Column** | **`ABS OFF` / `ABS 1..10`** | **Gray** = off; **Green** = armed; **Yellow** = actively pulsing brake pressure to stop wheel lockup right now. |
+| **Left Column** | **`TC OFF` / `TC 1..10` / `TC<N>!`** | **Gray** = off; **Green** = armed; **Orange** = ESP stabilizing yaw/slide; **Red `TC<N>!`** = traction control actively cutting engine throttle right now. |
+| **Left Column** | **Active Diff** | Displays `Open`, `LSD`, or `Welded`. Turns red while parking brake / hydro-handbrake is pulled. |
+| **Left Column** | **`OVR-RV` / `DRAFT`** | **`OVR-RV`** *(red)* = Sequential Downshift Protection blocked an over-rev downshift; **`DRAFT`** *(accent)* = inside a traffic car's slipstream wake. |
+| **Left Column** | **Pedals `C / B / T / H`** | 4 vertical bars: `C` = Clutch (blue), `B` = Brake (red), `T` = Throttle (green), `H` = Handbrake (yellow). |
+| **Center** | **`TIRES` / `BRAKES` + `WET/ICE`** | Average tire temp & peak brake rotor temp across 4 corners with progress bars up to fade limit. Shows `WET` (rain) or `ICE` (winter). |
+| **Right Column** | **Chassis Top-Down & `G-Meter`** | Steerable front wheels; tire quads & inner brake arcs color-code per-corner temperatures (`FL/FR/RL/RR`). Driven-axle arrows turn gold under `>15%` throttle. Center dot shows live longitudinal/lateral `G`. |
+| **Bottom Strip** *(Full HUD only)* | **`Gear` / `km/h` / `LIM` / `RPM`** | Current gear (`N`, `R1..`, `G1..`), speed, navigator speed limit `LIM` (turns red at `>5 km/h` over limit), and RPM shift-light (`>78%` yellow, `>90%` red). |
+
+---
+
+#### 🛞 1. Tires & Road Conditions (EN)
+
+| Compound | Peak Grip | Kamm Circle | Optimal Temp | Real Handling & State Behavior |
+|---|---|---|---|---|
+| **Slick** | `1.24` *(max)* | `0.86` | `~78–105°C` | Smooth racing tread with red shoulder stripe. Maximum dry peak lateral & braking grip and fastest warm-up (`1.55x`), **but sharp/unforgiving past peak slip** (`>3.5°`). Cold tires (`<80°C`) lose up to `-16%` grip; overheating (`>105°C`) drops grip up to `-22%`. |
+| **Semi-Slick** | `1.04` | `0.80` | `~68–100°C` | Dual longitudinal channels + diagonal R-compound sipes (gold stripe). Ideal track-day balance: quick warm-up (`1.20x`), cleaner progression over the limit, milder thermal penalties (`-8%` cold / `-12%` hot). |
+| **Street** | `0.84` | `0.66` | `~50–95°C` | Four wet evacuation channels (blue stripe). Works right from `50°C`, cools faster, gives a wide, forgiving progressive slide—breaks traction earlier under high horsepower. |
+| **Drift Tire** | `0.66` | `0.56` | `~45–90°C` | Directional V-chevron tread (violet stripe). Lower peak lateral grip paired with a **wide slip plateau** (drop starts later at `5.0°` and loses only `22%` out to `12°`), letting you hold sustained `15–45°` drift angles smoothly without snappy high-side catch. |
+
+<details>
+<summary><b>🔍 All Other Tire Controls, Weather States & 5 Road Surfaces (Click to Expand)</b></summary>
+
+- **Live 4-Corner Thermal Card (`FL / FR / RL / RR`):** Each corner heats independently from speed, cornering load transfer, wheelspin, braking, and cools via rain/snow. Blue = cold -> Green = optimal -> Orange/Red = overheated.
+- **Auto Tire Width** *(checkbox)*: Sets front width from car class (`205 mm` Civilian, `235 mm` Sport, `255 mm` Supercar).
+- **Front Width (`195–325 mm`):** Scales front contact patch grip (`0.90x–1.12x`) and increases **hydroplaning risk above `95 km/h`** in rain on wide tires.
+- **Staggered Rear (`+0..80 mm`):** Widens rear tires only (up to `385 mm` total, `0.90x–1.18x` multiplier) for stronger launch traction and high-speed rear stability.
+- **Auto Wheel Radius / Wheel Radius (`0.260–0.460 m`):** Syncs with SDK wheel config or adjusts manually (`0.93x–1.07x` sharpness).
+- **Road Condition (4 States):**
+  - **Auto (Wipers):** `1.00x` dry grip; switches smoothly to Rain physics whenever wipers turn on.
+  - **Dry:** `1.00x` baseline grip & cooling.
+  - **Rain:** `0.84x` grip, `1.45x` cooling, plus **hydroplaning above `95 km/h`** (up to `-28%` extra grip loss depending on tire width).
+  - **Winter:** `0.58x` snow/ice grip and `1.65x` cooling.
+- **Per-Wheel SDK Surfaces (Always Active):** `Asphalt (1.00x)` • `Cobble (0.92x)` • `Gravel (0.72x)` • `Dirt (0.64x)` • `Grass (0.52x)`. Clipping a dirt/grass shoulder on one side pulls the nose asymmetrically toward the shoulder and tugs the steering wheel.
+
+</details>
+
+---
+
+#### 💨 2. Body Aerodynamics & Slipstream (EN)
+
+| Body Silhouette | Downforce Cap | Starts At | Auto `Cd` | Real Aero Traits & Trade-Offs |
+|---|---|---|---|---|
+| **Sedan** | `0.14 G` | `> 100 km/h` | `0.27` | Clean 3-box laminar flow & lowest drag for maximum straight-line `Vmax`; light high-speed downforce (`>220 km/h`). |
+| **Hatch / Coupe** | `0.23 G` | `> 90 km/h` | `0.31` | Fastback roof + subtle ducktail. Balanced high-speed corner grip & predictable lift-off with moderate rear wake drag. |
+| **Supercar** | `0.28 G` | `> 90 km/h` | `0.34` | Wedge front splitter & rear wing on pylons. Strongest `150+` corner stability and high-speed front/rear plant; wing trims top `Vmax`. |
+| **Classic / SUV** | `0.08 G` | `> 110 km/h` | `0.40` | Tall frontal area & turbulent boxy wake. Minimal downforce and a noticeable aerodynamic drag wall past `150 km/h`. |
+
+<details>
+<summary><b>🔍 Additional Aero Controls & Live Wind-Tunnel Telemetry (Click to Expand)</b></summary>
+
+- **Live Wind-Tunnel Viewport:** Renders body silhouette, dynamic streamlines, rear wake curls, `F% / R%` downforce arrows, `DRAFT` badge during slipstream, and pros/cons.
+- **Auto Cd from Body / Wiki** *(checkbox)* + **Drag Coefficient `Cd` (`0.22–0.55`):** Quadratic air resistance $F \propto C_d \cdot v^2$; auto-filled if DB/Wikipedia found a real `Cd`.
+- **Aero Balance (`Front %`, `25–65%`):** Shifts high-speed downforce forward (sharper turn-in at `180+`) or rearward (planted tail stability) and induces authentic aero pitch.
+- **Traffic Slipstream:** Radar scans ahead up to `40 m` behind same-direction traffic, reducing aerodynamic drag (`DRAFT`) for overtaking.
+- **Live Readout:** `Downforce (G) | Drag (G) | Slipstream (% drag reduction & distance in m)`.
+
+</details>
+
+---
+
+#### 🛑 3. Brakes & Thermal Fade (EN)
+
+| Rotor Class | Fade Threshold | Cooling Rate | Behavior & Trade-Offs |
+|---|---|---|---|
+| **Cast Iron** | `> 430°C` | `1.00x` | Instant cold bite around town, but fades sharply (`up to -70%`) after repeated hard stops from highway speeds. |
+| **Sport Drilled** | `> 560°C` | `1.18x` | Cross-drilled sport rotors with red calipers; clean cold bite and `+18%` cooling for spirited street/canyon driving. |
+| **Slotted Ceramic** | `> 700°C` | `1.16x` | Heavy-duty grooved ceramic discs built for mountain descents and repeated `250+ km/h` stops without pedal fade. |
+| **Carbon-Ceramic** | `> 850°C` *(Cold `< 130°C`)* | `1.24x` | Endurance track rotors (`+24%` cooling, `850°C` ceiling), **but lose up to `25%` initial bite while cold (`<130°C`)** until warmed up with 1–2 brake applications. |
+
+<details>
+<summary><b>🔍 Brake Controls & Live Visuals (Click to Expand)</b></summary>
+
+- **Rotor Preview & `FL / FR / RL / RR` Temps:** Visual rotor style matches your chosen class and glows dynamically with peak temperature.
+- **Brake Bias (`Front %`, `50–75%`):** Lower (`50–56%`) rotates the rear on trail-braking (risk of rear lock without ABS); higher (`65–75%`) prioritizes rock-solid straight-line stability.
+- **Pedal Force (`%`, `60–130%`):** Scales hydraulic brake pressure relative to pedal travel.
+
+</details>
+
+---
+
+#### 🎡 4. Steering FFB Mixer (EN)
+
+Pure **DirectInput8 500 Hz** mixer (native ETS2 FFB is muted on passenger cars). Shows driver status (`HW Damper/Friction` vs `Pure Force`) and a live **Output Force + `CLIP!` meter**.
+
+| Control | Range *(Default)* | Exact Effect |
+|---|---|---|
+| **Enable Car FFB** | `ON / OFF` *(`ON`)* | Master switch for the plugin's 500 Hz DirectInput8 FFB engine. |
+| **Invert FFB** | `ON / OFF` *(`OFF`)* | Reverses motor force polarity (`180°`) if your wheel base pulls into the turn instead of centering. |
+| **Reset Defaults** | Button | Restores the clean `v3.2` factory FFB mix. |
+| **Overall Gain** | `0–200%` *(`90%`)* | Master wheel output strength *(never overwritten automatically when switching cars without a saved profile!)*. |
+| **Steering Weight (SAT)** | `20–180%` *(`100%`)* | Pneumatic + mechanical trail Self-Aligning Torque, `Fz` front load scaling, and speed-progressive rack tension (`30 → 300+ km/h`). |
+| **Understeer Lightening** | `0–80%` *(`50%`)* | Collapses pneumatic trail when front tires wash out or lock up—so the wheel visibly **goes light** when you lose front grip. |
+| **Oversteer Countersteer** | `0–180%` *(`90%`)* | Self-centering/countersteer torque when the rear steps out, pulling the rim into the drift angle naturally. |
+| **Kerb & Bump Impacts** | `0–150%` *(`70%`)* | High-pass (`>11 Hz`) asymmetric FL/FR kerb, bridge-seam, and pothole hits (ignores smooth body-roll so turns stay vibration-free). |
+| **Road Surface Effects** | `0–150%` *(`45%`)* | Cobble/gravel/dirt texture plus lateral tie-rod pull when clipping a low-grip shoulder with one front wheel. |
+| **Tire Scrub & Brake Lockup** | `0–150%` *(`0%`)* | Supplemental slip/lockup vibration (`0%` default for pure unpolluted rack feel). |
+| **Min Force (Gear Wheels)** | `0.0–25.0%` *(`0.0%`)* | Lifts micro-forces near center to eliminate gear deadzones on Logitech G29/G920 (`4–10%`); keep `0%` on Direct Drive. |
+| **Steering Damper & Friction** | `0–60%` *(`10%`)* | Native hardware (or smooth software) `Damper + Friction` for parking tire scrub & DD high-speed stability. |
+| **Engine & Column Resonance** | `0–100%` *(`0%`)* | RPM column resonance feedback (`0%` default). |
+
+---
+
+#### 🔩 5. Suspension, Weight & Coilovers (EN)
+
+| Preset / Control | Values | Behavior |
+|---|---|---|
+| **Comfort** | `Roll 0.30` / `Pitch 0.30` / `Transfer 0.72` / `Bounce 0.16` | Plush bump absorption with noticeable body roll & brake dive. |
+| **Sport** *(Default)* | `Roll 0.65` / `Pitch 0.55` / `Transfer 0.80` / `Bounce 0.20` | Balanced street/canyon composure and clear weight-transfer feedback. |
+| **Track** | `Roll 0.98` / `Pitch 0.85` / `Transfer 0.86` / `Bounce 0.24` | Near-zero roll & dive for sharp turn-in (firm over road seams). |
+| **Curb & Bump Stabilization** | `ON / OFF` *(`ON`)* | Prevents light car mods from launching on sharp ETS2 map seams and damps crest nose-lift above `95 km/h`. |
+| **Anti-Roll Bars** | `0.00–1.50` | Sway bar roll stiffness during cornering. |
+| **Anti-Pitch** | `0.00–1.50` | Resists forward brake dive and rear acceleration squat. |
+| **Weight Transfer** | `0.00–1.50` | Controls how strongly longitudinal acceleration/braking shifts vertical grip between axles. |
+| **Anti-Bounce** | `0.00–1.00` | Vertical heave damping across high-speed highway undulations. |
+| **Chassis Bump Feedback** | `0.00–1.00` | Strength of seam/surface micro-impulses fed into the chassis. |
+| **Auto Static Weight / Front %** | `Auto` or `40–62%` | Static F/R bias (`55%` Civilian, `52%` Sport, `44%` Supercar) shaping oversteer/understeer balance and axle heat. |
+
+---
+
+#### ⚙️ 6. System, Differential & Drivetrain (EN)
+
+| System / Setting | States | Exact Physics & Logic |
+|---|---|---|
+| **`ABS`** | **`OFF`** | Raw unassisted braking: exceeding tire traction physically locks wheels (`kappa → 1.0`), slashing cornering grip (`-72%` front lateral) and steering feel. |
+| **`ABS`** | **`1 (Soft) .. 10 (Track)`** | Per-wheel slip modulation active down to `2.5 km/h`: level `1` lets tires slip up to `18%` for late threshold feel, level `10` holds a crisp `10%` slip target for maximum steering authority under hard braking. |
+| **`TC / ESP`** | **`OFF`** | Pure mechanical driving — zero yaw stabilization and zero throttle cut. |
+| **`TC / ESP`** | **`1..3` (Sport / Loose)** | Allows playful slip angles (`~8–10°`) and softens yaw correction while countersteering on throttle (`csEspBlend`). |
+| **`TC / ESP`** | **`4..7` (Road / Track)** | Balanced highway & canyon catch. |
+| **`TC / ESP`** | **`8..10` (Strict / Wet)** | Tight throttle cut (`GasHook` down to `5%` floor on `>0.35 m/s` spin) + instant yaw suppression past `1.4°`. |
+| **Differential: `Open`** *(Default `v3.2`)* | Free differential | Zero turn-in resistance, but under heavy cornering load the unloaded inside wheel spins out and loses corner-exit drive without snapping the tail sideways. |
+| **Differential: `1.5–2 Way LSD`** | + **`LSD Lock 10–95%`** | `Coast lock` steadies the rear under braking/entry; under throttle it equalizes `L/R` wheel speeds (`0x5F0 Equalizer`) and drives the outside tire for crisp exit traction and controllable throttle rotation. |
+| **Differential: `Welded`** | Soft `<15 km/h` (`15%`), Locked `>=15 km/h` (`94%`) | Off-throttle resists turn-in lightly (*scrub understeer*); on-throttle locks both driven wheels into synchronous wheelspin/drift *(on `AWD` only welds the rear axle + soft `35%` front)*. |
+| **Steering Stabilizer** | `0.00–1.00` | High-speed yaw damping on straights (`200+ km/h`). |
+| **Drivetrain** | `Auto` / `FWD` / `RWD` / `AWD` | **`Auto`** uses mod axles and in `v3.2` automatically converts ETS2 axles if Car DB / Wikipedia corrects a wrong `.sii` layout; manual buttons switch `FWD/RWD/AWD` live in engine memory (`vdata + 0x520`). |
+| **Gearbox Mode** | `Normal` / `Shift-Lock` / `Rev-Match` | **`Normal`**: light natural engine drag only at high RPM drops. **`Shift-Lock`** *(Manual / H-Shifter only — safely blocked on Automatic/Arcade)*: locks/drags driven wheels briefly on aggressive clutch-bite downshifts (`>52% RPM`) to initiate drift. **`Rev-Match`**: auto `~155 ms` throttle blip during clutched downshifts. |
+| **Downshift Protection (Sequential)** | `ON/OFF` + `Bind` / `Reset` | Self-learns gear ratios (`RPM / speed`) and auto-captures (or binds) your downshift paddle/key; blocks sequential downshifts if predicted RPM exceeds `96%` redline (with `OVR-RV` flash + wheel pulse). |
+| **Launch Control** | `ON/OFF` + `2800–6200 RPM` | Holds customizable standing-start launch RPM before releasing cleanly on launch. |
+| **Drift Mode & Hydro Handbrake** | `ON/OFF` + `Strength 0.30–1.30` | Converts Parking Brake above `12 km/h` into a progressive hydraulic drift handbrake on the rear axle and disables ESP slide clamping. |
+
+---
+
+#### 🛠️ 7. Settings, Overlays & Diagnostics (EN)
+
+- **Language & 4 Themes:** `English / Русский` + `Hydrogen Dark`, `Carbon Slate`, `Cobalt Steel`, `Ember Dark`.
+- **Mini-HUD Controls:** Toggle HUD, switch `Full HUD` *(with Gear, Speed, Nav `LIM`, `RPM Shift-Light`)* vs `Compact`, `Reset Position` (drag while menu open), `Mini-HUD Scale (0.70x–1.80x)`.
+- **Speed Motion Blur (`Alt+F9`):** Toggle DX11 peripheral radial blur + `Blur Start (30–180 km/h)`, `Strength (0.005–0.080)`, `Quality (4–16 samples)`.
+- **Auto-apply Class Presets:** Auto-tunes newly loaded cars without a saved profile.
+- **Bind Wheel Button:** Bind buttons `1–128` on any driving device (safe even with an H-shifter gear held in!).
+- **Internet Access & Update Notifications:** Allow Wikipedia lookup / GitHub release check & startup toast.
+- **Advanced Modules & Diagnostics:** Per-subsystem kill-switches (`FFB Override`, `Differential Sim`, `Launch & Rev-Match`, `Traffic Slipstream`, `Surface Grip`) + live telemetry counters (`Ticks`, `Wheel Sync 0x5F0`, `Traffic Radar`).
+
+---
+
+#### 🔍 8. Car Spec Lookup & Updates (EN)
+
+- **GitHub Updater:** Shows installed vs latest release with **`Check Updates Now`** and **`Open GitHub Release`**.
+- **Car Spec Search (`63+ Built-in DB + Wikipedia API`):** Auto-fills **Brand / Model / Generation** from ETS2 (with clean key-release handling while typing), **`Find (DB + Wiki)`** pulls body shape, drivetrain, `Cd`, and curb weight asynchronously, or open **`Search in Browser`**.
+- **Manual Car Setup & Profile Save:** Override `Body Shape`, `Drive`, `Cd (0.22–0.55)`, `Front Weight (40–62%)`, `Front Tire Width (195–325 mm)`, `Rear + (0–80 mm)` and hit **`Save Car Profile`** (`profiles/<slug>.ini`).
+
+---
+
+#### 🎮 9. Activities (EN)
+
+Reserved hub slot (`COMING SOON`) for upcoming built-in challenges & events.
+
+---
+
+### ⚙️ Recommended In-Game ETS2 Sliders (EN)
+
+Set inside ETS2 Options so chassis & braking match `v3.2.0` calibration:
+- **Braking Intensity:** `50%`
+- **Truck Stability:** `75–100%` *(use `90–100%` on light/narrow mods to eliminate native ETS2 straight-line sway)*
+- **Trailer Stability:** `50–75%`
+- **Suspension Stiffness:** `75–100%` *(use `85–100%` for sportcars)*
+- **Driveshaft Torque:** `30–50%`
+- **Steering Sensitivity:** `100%` *(do not raise above `100%`)*
+- **Important:** Disable conflicting third-party `physics.sii` physics mods!
+
+---
+
+### 🚀 Installation, Hotkeys & Building (EN)
+
+1. Download **`ETS2_Car_Enhance_v3.2.0_by_Fel1neee.zip`** (or `ets2_car_enhance.dll` + `ets2_car_enhance.ini`) from the **[Latest GitHub Release](https://github.com/Fel1neee/ets2-car-enhance/releases/latest)** and extract into `<ETS2_DIR>\bin\win_x64\plugins\`.
+2. *(Optional Reference Car)* Drop `Porsche_Cayman_GT4_Fel1neee.scs` from v3.0.0 release assets into `<Documents>\Euro Truck Simulator 2\mod\`. *(Early mega-test chassis — expect visual/mod quirks.)*
+3. Launch ETS2 in **64-bit DirectX 11**. Recommended camera companion: **MotionCab**.
+- **Hotkeys:** **`Insert` / `Alt+F6` / Wheel Button** (Menu & auto-save) • **`Alt+F9`** (Motion Blur) • **`Alt+F10`** (Reload INI & car profile)
+- **Build from Source:** Requires **llvm-mingw** (`g++` Win64). Dependencies are bundled in `third_party/` — run `.\build.ps1`.
+
+---
+
+<a id="-русская-документация"></a>
+## 🇷🇺 Русская документация
+
+### ✨ Что нового в `v3.2.0`
+
+- **🎡 Побеждена осцилляция руля — идеальный FFB на любых тачках (500 Hz DirectInput8):**
+  - **Ноль паразитной раскачки («маятника»):** убраны рваные возвратные костыли и лагающие фоллбэки, ось руля читается на реальных `1 kHz` (включая связки, где ось и мотор на разных DI-устройствах), убраны суб-миллисекундные пики скорости в батчах DI8, а крен кузова больше не вызывает дрожь на входе в поворот (`>11 Hz` фильтр только для реальных кочек/стыков). Руль идёт ровно и собрано даже на «кривых» сторонних модах, где раньше колбасило при малейшем повороте.
+  - **«Каменный» руль на скорости + провал при сносе:** с ростом скорости (`30 → 150 → 300+ км/ч`) рейка и демпфер естественно наливаются плотным усилием, а при потере зацепа передка / блокировке шин усилие **физически разгружается** — снос чувствуешь руками сразу, а при начале движения из вывернутого положения руль возвращается в центр по честному кастеру, а не тянет сам в сторону поворота.
+  - **Чистая рейка из коробки:** фоновые вибро-эффекты `Scrub` и `Engine Resonance` по умолчанию сброшены в `0%`.
+- **🛑 Честный срез родных тормозов без конфликта с КПП (`+0x5c8` вместо `+0x730`):** раньше обнуление педали тормоза для движка ослепляло коробку и сцепление ETS2 — на скорости `< 45 км/ч` в 1-й/задней передаче автомат тянул машину вперёд на `~0.35 G` прямо против тормозов. Теперь плагин обнуляет только максимальный тормозной момент на колёсах (`wheel_max_brake_torque`), оставляя педаль видимой для КПП — полные `~0.96 G` торможения сохраняются вплоть до остановки, а порог **ABS** опущен с `6.0` до `2.5 км/ч`.
+- **⚙️ Открытый дифференциал (`Open`) по умолчанию везде:** убран навязанный `LSD` с пресетов `Sport` и `Supercar` — теперь на любой новой машине изначально стоит честный открытый дифф.
+- **🧭 Исправление привода в режиме `Auto`:** если в `.scs`-моде автор перепутал ведущую ось (например, указал `RWD` у полноприводного гиперкара), а встроенная база или Wikipedia определила реальный привод — режим `Auto` теперь сам переключает ведущие оси ETS2.
+- **🚛 Безопасность с прицепом:** при подключённом прицепе (`has_trailer`) торможение автоматически возвращается под контроль ETS2 для корректного торможения осей прицепа.
+- **🏁 Ребаланс шин, прижима и электроники:** `Слик 1.24`, `Полуслик 1.04`, `Дорожная 0.84`; потолок прижима суперкара приведён к реальным `0.28 G` (старт `90 км/ч`); усилены пороги отсечки тяги `TC/ESP`.
+
+---
+
+### 📖 Полная энциклопедия меню и состояний (RU)
 
 Открыть / закрыть меню можно в любой момент клавишами **`Insert`**, **`Alt + F6`** или **кнопкой на руле**. При закрытии настройки автоматически сохраняются в `ets2_car_enhance.ini`.
 
-### 🧭 Содержание меню
+#### 🧭 Содержание меню
 | Раздел | За что отвечает |
 |---|---|
 | [Шапка и панель машины](#-шапка-и-панель-активного-авто) | Навигация, язык `RU/EN`, класс, привод и сохранение индивидуального профиля `.ini` |
@@ -83,7 +335,7 @@ flowchart LR
 
 ---
 
-### 🔝 Шапка и панель активного авто
+#### 🔝 Шапка и панель активного авто
 
 | Элемент | Описание и поведение |
 |---|---|
@@ -96,7 +348,7 @@ flowchart LR
 
 ---
 
-### 📊 Mini-HUD (Внутриигровой оверлей телеметрии)
+#### 📊 Mini-HUD (Внутриигровой оверлей телеметрии)
 
 Показывается поверх экрана во время езды; пока открыто главное меню, панель можно перетащить мышкой в любое место экрана.
 
@@ -114,9 +366,7 @@ flowchart LR
 
 ---
 
-### 🛞 1. Шины и покрытие дороги (`Tires`)
-
-#### Типы состава резины (карточки с превью рисунка протектора)
+#### 🛞 1. Шины и покрытие дороги (`Tires`)
 
 | Состав | Держак (`Grip`) | Круг Камма (`Kamm`) | Оптимум температур | Подробное поведение и состояния |
 |---|---|---|---|---|
@@ -145,7 +395,7 @@ flowchart LR
 
 ---
 
-### 💨 2. Аэродинамика кузова и слипстрим (`Aerodynamics`)
+#### 💨 2. Аэродинамика кузова и слипстрим (`Aerodynamics`)
 
 | Силуэт кузова | Потолок прижима | Старт прижима | Авто `Cd` | Аэродинамический характер и компромиссы |
 |---|---|---|---|---|
@@ -168,7 +418,7 @@ flowchart LR
 
 ---
 
-### 🛑 3. Тормоза и перегрев (`Brakes`)
+#### 🛑 3. Тормоза и перегрев (`Brakes`)
 
 | Тип дисков | Порог `Brake Fade` | Охлаждение | Особенности и поведение |
 |---|---|---|---|
@@ -188,7 +438,7 @@ flowchart LR
 
 ---
 
-### 🎡 4. Отдача руля (`Steering FFB Mixer`)
+#### 🎡 4. Отдача руля (`Steering FFB Mixer`)
 
 Чистый **DirectInput8 500 Hz** движок (на легковых авто штатный FFB ETS2 полностью заглушен). Верхняя панель показывает статус драйвера (`HW Демпфер/Трение` или `Pure Force`) и живую шкалу **Сила на руле + индикатор `CLIP!`**.
 
@@ -210,7 +460,7 @@ flowchart LR
 
 ---
 
-### 🔩 5. Подвеска, развесовка и койловеры (`Suspension`)
+#### 🔩 5. Подвеска, развесовка и койловеры (`Suspension`)
 
 | Пресет / Параметр | Значения | Что меняет в поведении машины |
 |---|---|---|
@@ -227,132 +477,80 @@ flowchart LR
 
 ---
 
-### ⚙️ 6. Система, дифференциал и привод (`System & Diff`)
+#### ⚙️ 6. Система, дифференциал и привод (`System & Diff`)
 
-#### Электронные ассистенты (`ABS` и `TC / ESP`)
-
-| Система | Состояния | Точная логика работы |
+| Система / Настройка | Состояния | Точная логика работы |
 |---|---|---|
 | **`ABS`** | **`OFF`** | Полная механика без антиблокировки. При избыточном давлении на педаль колесо физически клинит (`kappa → 1.0`), теряя до `28%` продольного и до `72%` бокового сцепления — при заблокированном передке машина едет мимо поворота прямо, а руль проваливается. |
-| **`ABS`** | **`1 (Soft) .. 10 (Track)`** | Модулирует тормозное усилие на грани сцепления каждого колеса (`2.5+ км/ч`): уровень `1` допускает свободное проскальзывание до `18%` (позднее вмешательство, живая грань), уровень `10` держит жёсткие `10%` оптимального скольжения для максимальной рулёжки в торможении. |
-| **`TC / ESP`** | **`OFF`** | Полностью чистая физика: без удушения угла заноса и без принудительного среза газа при пробуксовке. |
-| **`TC / ESP`** | **`1..3` (Sport / Loose)** | Допускает игровой угол заноса до `~8–10°`, а при открытии газа в контролируемом контррулении смягчает вмешательство (`csEspBlend`), позволяя эффектно ставить машину боком, страхуя только от финального разворота. |
-| **`TC / ESP`** | **`4..7` (Road / Track)** | Универсальный дорожно-трековый режим: баланс между свободой атаки поворота и страховкой кормы / буксующих колёс. |
-| **`TC / ESP`** | **`8..10` (Strict / Wet)** | Жёсткий контроль: срезка дросселя при малейшем буксе (`>0.35 m/s`) и мгновенное пресечение заноса при превышении `1.4°` скольжения. |
-
-#### Дифференциал (`Diff Type` — с `v3.2.0` по умолчанию везде `Открытый`)
-
-| Тип | Поведение без газа (накат/вход) | Поведение под газом (разгон/выход) | Кому и зачем |
-|---|---|---|---|
-| **Открытый (`Open`)** *(Дефолт `v3.2`)* | Свободно отпускает оси на разную угловую скорость: машина без сопротивления, максимально легко заныривает на вход в поворот. | При сильной боковой перегрузке внутреннее разгруженное колесо уходит в холостую пробуксовку, съедая часть разгона на выходе, но **не забрасывает корму в занос**. | Гражданская езда, спокойная трасса, чистое прохождение поворотов без лишней агрессии. |
-| **Блокировка LSD (`1.5–2 Way LSD`)** + **`Жёсткость LSD 10–95%`** | `Coast lock` мягко стабилизирует корму на торможении и входе в дугу, не давая ей резко сорваться. | Чем выше `Жёсткость LSD %`, тем плотнее синхронизируются левое и правое колесо ведущей оси (`0x5F0 Equalizer` + тяга внешней шины): на `RWD` даёт уверенный докрут и управляемый силовой занос, на `FWD` — тягу из поворота с подтягиванием руля. | Спорткары, серпантины, быстрая езда боком и контролируемый выход на полном газу. |
-| **Заварка (`Welded`)** | На скорости `<15 км/ч` мягко разжата (`15%`) для спокойной парковки; выше `15 км/ч` жёсткая связь (`94%`) слегка упирает нос на входе под сброс газа (*scrub understeer*). | Мгновенно и синхронно срывает оба колеса ведущей оси в пробуксовку и угол *(на `AWD` заваривается только задняя ось + мягкий перед `35%`, чтобы не превращать полный привод в неуправляемый таран)*. | Жёсткий дрифт-сетап, постановки и езда глубоким углом. |
-
-#### Трансмиссия, КПП, Лаунч и Дрифт
-
-| Параметр | Состояния / Значения | Подробное объяснение |
-|---|---|---|
+| **`ABS`** | **`1 (Soft) .. 10 (Track)`** | Модулирует тормозное усилие на грани сцепления каждого колеса (`2.5+ км/ч`): уровень `1` допускает проскальзывание до `18%`, уровень `10` держит жёсткие `10%` оптимального скольжения для максимальной рулёжки в торможении. |
+| **`TC / ESP`** | **`OFF`** | Полностью чистая физика: без удушения угла заноса и без принудительного среза газа. |
+| **`TC / ESP`** | **`1..3` (Sport / Loose)** | Допускает игровой угол заноса до `~8–10°`, а при открытии газа в контррулении смягчает вмешательство (`csEspBlend`) — можно ставить машину боком, страхуясь от разворота. |
+| **`TC / ESP`** | **`4..7` (Road / Track)** | Универсальный дорожно-трековый баланс стабилизации. |
+| **`TC / ESP`** | **`8..10` (Strict / Wet)** | Жёсткий контроль: срезка дросселя при буксе `>0.35 m/s` (до `5%` потолка) и мгновенное гашение заноса свыше `1.4°`. |
+| **Дифф: Открытый (`Open`)** *(Дефолт `v3.2`)* | Свободный дифференциал | Машина легко заныривает в поворот без сопротивления, но под сильным газом в крутом повороте внутреннее разгруженное колесо буксует и теряет часть тяги на выходе **без заноса**. |
+| **Дифф: Блокировка `LSD`** | **`1.5–2 Way LSD`** + **`Жёсткость 10–95%`** | На сбросе (`coast lock`) чуть стабилизирует корму на входе; под газом поджимает разницу вращения левого и правого колеса (`0x5F0 Equalizer`), вытягивая на выходе и давая ровный контролируемый докрут кормы. |
+| **Дифф: Заварка (`Welded`)** | Мягко `<15 км/ч` (`15%`), Зажата `>=15 км/ч` (`94%`) | На входе без газа упирается против поворота (*scrub understeer*), а под газом синхронно срывает оба колеса ведущей оси в занос *(на `AWD` заваривается только зад + мягкий перед `35%`)*. |
 | **Стабилизация руля** | `0.00–1.00` | Скоростной демпфер курсового рыскания для ровного хода на `200+ км/ч`. |
-| **Привод (`Drivetrain`)** | `Авто` / `FWD` / `RWD` / `AWD` | **`Авто`** использует привод модели (а при расхождении с базой/Wikipedia в `v3.2` автоматически исправляет оси мода!). Кнопки **`FWD / RWD / AWD`** на лету переключают ведущие оси прямо в памяти КПП ETS2. |
-| **Режим КПП (`Normal / Shift-Lock / Rev-Match`)** | **Обычный (`Normal`)** | Стандартная работа коробки; лёгкий естественный эффект торможения двигателем только на очень высоких оборотах при сбросе. |
-| | **Shift-Lock** *(только механика / H-Shifter)* | Классическая дрифт-техника: при резком понижении передачи без газа (`>52% RPM`) кратковременно подклинивает ведущую ось моментом двигателя (`s_slTimer`), срывая корму для постановки в поворот. **Безопасно заблокирован на АКПП/Аркаде.** |
-| | **Rev-Match** | Автоматическая перегазовка (`blip ~155 мс`) при выжатом сцеплении и переключении вниз — выравнивает обороты и убирает удар по трансмиссии/задней оси на входе в поворот. |
-| **Защита от перекрута (Секвенталка)** | `Вкл / Выкл` + `Назначить` / `Сброс` | На секвентальной коробке сама запоминает передаточные числа твоей машины; если на текущей скорости понижение передаст обороты выше `96%` отсечки, плагин заблокирует нажатие сброса (кнопка руля/клавиатуры авто-захватывается на первом сбросе или задаётся вручную). |
-| **Launch Control** | `Вкл / Выкл` + `2800–6200 RPM` | Держит заданные обороты старта на месте и плавно отпускает тягу при старте без мгновенного срыва в красную отсечку. |
-| **Режим Дрифта и Гидроручник** | `Вкл / Выкл` + `Усилие 0.30–1.30` | Включает спортивный **гидроручник** на кнопке ручника (`>12 км/ч`) вместо грузового стояночного крана (мягкий контролируемый срыв задней оси) и снимает ограничитель угла заноса у ESP/TC. |
+| **Привод (`Drivetrain`)** | `Авто` / `FWD` / `RWD` / `AWD` | **`Авто`** использует привод модели (а при расхождении с базой/Wikipedia в `v3.2` автоматически исправляет оси мода!). Кнопки **`FWD / RWD / AWD`** переключают ведущие оси прямо в памяти КПП ETS2. |
+| **Режим КПП** | `Обычный` / `Shift-Lock` / `Rev-Match` | **`Обычный`**: лёгкий естественный эффект торможения мотором на высоких оборотах. **`Shift-Lock`** *(только Механика / H-Shifter; заблокирован на АКПП)*: подклинивает ведущую ось при сбросе передачи без газа (`>52% RPM`) для постановки в занос. **`Rev-Match`**: автоперегазовка (`~155 мс`) при выжатом сцеплении на понижении. |
+| **Защита от перекрута (Секвенталка)** | `Вкл / Выкл` + `Назначить` / `Сброс` | Самообучается передаточным числам и блокирует сброс передачи, если расчётные обороты превысят `96%` отсечки (всплывает `OVR-RV` + импульс в руль). |
+| **Launch Control** | `Вкл / Выкл` + `2800–6200 RPM` | Держит стартовые обороты лаунча на месте для ровного старта без провала в отсечку. |
+| **Режим Дрифта и Гидроручник** | `Вкл / Выкл` + `Усилие 0.30–1.30` | Переводит кнопку ручника (`>12 км/ч`) в прогрессивный спортивный гидроручник на заднюю ось и снимает ограничитель угла у ESP/TC. |
 
 ---
 
-### 🛠️ 7. Настройки, оверлей и диагностика (`Settings`)
+#### 🛠️ 7. Настройки, оверлей и диагностика (`Settings`)
 
-| Блок | Элемент / Состояние | Описание |
-|---|---|---|
-| **Оформление** | **Язык** / **4 Цветовые темы** | `English / Русский` и палитры: `Hydrogen Dark`, `Carbon Slate`, `Cobalt Steel`, `Ember Dark`. |
-| **Mini-HUD** | **Показывать Mini-HUD** | Включает/выключает компактный оверлей телеметрии поверх игры. |
-| | **Вид: `Полный HUD` / `Компакт`** | `Компакт` — педали, температуры, привода, шины и G-метр; `Полный HUD` — добавляет нижнюю полосу со скоростью, передачей, лимитом скорости и `Shift-Light`. |
-| | **Сброс позиции** / **Масштаб (`0.70x–1.80x`)** | Возвращает Mini-HUD в нижний центр экрана и масштабирует под любое разрешение (`1080p / 2K / 4K`). |
-| **Скорость и графика** | **Размытие скорости (`Alt+F9`)** | Радиальный DX11 Motion Blur по краям экрана, усиливающийся по мере разгона. Настройки: `Старт размытия (30–180 км/ч)`, `Сила (0.005–0.080)`, `Качество (4–16 сэмплов)`. |
-| **Пресеты и кнопки** | **Авто-пресеты при смене авто** | Автоматически выставляет стартовые настройки класса (`Гражданский / Спорт / Суперкар`), если на выбранный мод ещё нет персонального `.ini` профиля. |
-| | **Назначить кнопку меню на руль** | Поддерживает до `128` кнопок любого игрового устройства (безопасно биндится даже при воткнутой передаче `H-Shifter`). Дублируется клавишами `Insert` и `Alt+F6`. |
-| **Сеть** | **Доступ в сеть** / **Уведомления об обновах** | Разрешает плагину обращаться к `en.wikipedia.org` для поиска ТТХ авто и к GitHub Releases для проверки новых версий (с тостом-уведомлением при входе). |
-| **Диагностика** | **Дополнительные модули и диагностика** | Раскрывающийся список с раздельными рубильниками каждого модуля (`FFB Hook`, `Diff Sim`, `Gas Hook / Launch`, `Traffic Slipstream`, `Surface Grip`) и живыми счётчиками: **`Тики физики`**, **`Синхр. колёс (0x5F0)`** (`1` = найдена память колёс) и **`Радар трафика`** (`1` = активен поиск машин спереди). |
+- **Язык и 4 цветовые темы:** `English / Русский` + `Hydrogen Dark`, `Carbon Slate`, `Cobalt Steel`, `Ember Dark`.
+- **Mini-HUD:** вкл/выкл, вид `Полный HUD` / `Компакт`, `Сброс позиции` (перетаскивается мышкой при открытом меню), `Масштаб (0.70x–1.80x)`.
+- **Размытие скорости (`Alt+F9`):** DX11 радиальный Motion Blur + `Старт размытия (30–180 км/ч)`, `Сила (0.005–0.080)`, `Качество (4–16 сэмплов)`.
+- **Авто-пресеты при смене авто:** стартовая подгонка под класс (`Гражданский / Спорт / Суперкар`), если на машину нет личного профиля.
+- **Назначить кнопку меню на руль:** кнопки `1–128` (безопасно биндится даже при включённой передаче H-Shifter); также работают `Insert` и `Alt+F6`.
+- **Доступ в сеть и Уведомления:** доступ к Wikipedia / GitHub Releases + тост об обновах.
+- **Дополнительные модули и диагностика:** рубильники (`FFB`, `Дифференциал`, `Launch и перегазовка`, `Слипстрим`, `Покрытия`) и счётчики (`Тики физики`, `Синхр. колёс 0x5F0`, `Радар трафика`).
 
 ---
 
-### 🔍 8. База авто и обновы (`Car Lookup & Updates`)
+#### 🔍 8. База авто и обновы (`Car Lookup & Updates`)
 
-| Элемент | Описание |
-|---|---|
-| **Версия и Обновления** | Показывает текущую версию (`v3.2.0`), последнюю версию на GitHub, кнопку **`Проверить обновы`** и кнопку **`Открыть релиз`** в браузере при выходе новой версии. |
-| **Поиск авто (`База + Wikipedia`)** | Поля **Марка**, **Модель**, **Поколение / Год / Комплектация** автоматически заполняются из имени мода ETS2 (при наборе текста в полях плагин блокирует залипание клавиш игры, не мешая управлению). Кнопка **`Найти (База + Wiki)`** ищет сначала во встроенном реестре (**63+ модели**), затем асинхронно парсит карточку из `en.wikipedia.org` (определяя силуэт кузова, реальный привод, `Cd` и снаряжённую массу), либо кнопка **`Поиск в браузере`** открывает страницу вручную. |
-| **Точная ручная настройка характеристик** | Позволяет докрутить определённые базой/Вики параметры прямо здесь: `Кузов`, `Привод`, `Cd (0.22–0.55)`, `Развесовка переда (40–62%)`, `Ширина передних шин (195–325 мм)`, `Зад + (0–80 мм)` — и сразу нажать **`Сохранить профиль авто`** (`plugins/profiles/<slug>.ini`). |
+- **Апдейтер:** текущая версия vs последний релиз на GitHub, `Проверить обновы` и `Открыть релиз`.
+- **Поиск авто (`Встроенная база 63+ моделей + Wikipedia API`):** поля **Марка / Модель / Поколение** заполняются из имени мода ETS2 (при вводе текста игра не теряет отпускание педалей), `Найти (База + Wiki)` тянет кузов, привод, `Cd` и массу, либо `Поиск в браузере`.
+- **Ручная настройка и профиль:** ручная подстройка `Кузов`, `Привод`, `Cd (0.22–0.55)`, `Перёд % (40–62%)`, `Ширина переда (195–325 мм)`, `Зад + (0–80 мм)` и сохранение в **`profiles/<slug>.ini`**.
 
 ---
 
-### 🎮 9. Активности (`Activities`)
+#### 🎮 9. Активности (`Activities`)
 
 Зарезервированный слот меню **`COMING SOON`** под будущие встроенные заезды / челленджи.
 
 ---
 
-## ⚙️ Эталонные ползунки внутри ETS2
+### ⚙️ Эталонные ползунки внутри ETS2 (RU)
 
-Чтобы физика, подвеска, тормоза и отклик руля на лёгких автомобилях работали так, как задумано калибровкой `v3.2.0`, выставь в настройках самой **ETS2**:
-
-| Параметр в настройках ETS2 | Рекомендуемое значение | Зачем |
-|---|---|---|
-| **Интенсивность торможения** (`Braking Intensity`) | **`50%`** | Линейная педаль до `4.5 км/ч` и корректный старт/остановка при уклонах `< 2 км/ч`. |
-| **Устойчивость тягача** (`Truck Stability`) | **`75–100%`** | У лёгких и узких модов лучше `90–100%`, чтобы исключить маятниковую раскачку ETS2 на прямой. |
-| **Устойчивость прицепа** (`Trailer Stability`) | **`50–75%`** | Баланс для перевозки лёгких прицепов. |
-| **Жёсткость подвески** (`Suspension Stiffness`) | **`75–100%`** | Для спорткаров лучше `85–100%` — убирает «желейную» пневму грузовика. |
-| **Момент кардана** (`Driveshaft Torque`) | **`30–50%`** | Реалистичный отклик кузова при перегазовках без переворота тяги. |
-| **Чувствительность руля** (`Steering Sensitivity`) | **`100%`** | **Не выкручивай выше `100%`**, иначе на резких модах будет слишком нервный вход. |
-
-> [!WARNING]
-> **Отключите сторонние моды на физику (`physics.sii`)**, иначе они наложатся поверх расчётов плагина и сломают калибровку тормозов и подвески.
+- **Интенсивность торможения:** `50%`
+- **Устойчивость тягача:** `75–100%` *(для лёгких/узких модов лучше `90–100%`, чтобы исключить маятник на прямой)*
+- **Устойчивость прицепа:** `50–75%`
+- **Жёсткость подвески:** `75–100%` *(для спорткаров лучше `85–100%`)*
+- **Момент кардана:** `30–50%`
+- **Чувствительность руля:** `100%` *(не задирай выше `100%`)*
+- **Важно:** отключи сторонние моды на физику (`physics.sii`), иначе они сломают калибровку.
 
 ---
 
-## 🚀 Установка, клавиши и сборка
+### 🚀 Установка, клавиши и сборка (RU)
 
-### Установка
-1. Скачай архив из **[последнего релиза на GitHub](https://github.com/Fel1neee/ets2-car-enhance/releases/latest)** (`ets2_car_enhance.dll` и `ets2_car_enhance.ini`) и скопируй в папку плагинов игры:
-   ```text
-   <Папка_ETS2>\bin\win_x64\plugins\
-   ```
-2. *(По желанию, эталонный тестовый мод)* Положи `Porsche_Cayman_GT4_Fel1neee.scs` в `<Документы>\Euro Truck Simulator 2\mod\`. *(Учитывайте, что это ранний тестовый стенд с особенностями 3D-модели.)*
-3. Запусти ETS2 строго в **`64-bit` + `DirectX 11`**.
-4. *(По желанию)* Рекомендуемый плагин камеры для ощущений перегрузок: **MotionCab**.
-
-### Горячие клавиши
-- **`Insert`** / **`Alt + F6`** / **Кнопка на руле** — открыть / закрыть меню (с автосохранением)
-- **`Alt + F9`** — вкл / выкл размытие скорости (Speed Motion Blur)
-- **`Alt + F10`** — горячая перезагрузка `ets2_car_enhance.ini` и профиля активной машины
-
-### Сборка из исходников
-Требуется **llvm-mingw** (`g++` для Windows x64). Все зависимости (`SCS SDK`, `MinHook`, `ImGui`, `stb_image`) уже включены в `third_party/`.
-```powershell
-.\build.ps1
-```
+1. Скачай **`ETS2_Car_Enhance_v3.2.0_by_Fel1neee.zip`** (или отдельно `ets2_car_enhance.dll` и `ets2_car_enhance.ini`) из **[последнего релиза на GitHub](https://github.com/Fel1neee/ets2-car-enhance/releases/latest)** и скопируй в `<Папка_ETS2>\bin\win_x64\plugins\`.
+2. *(По желанию, эталонный тестовый мод)* Положи `Porsche_Cayman_GT4_Fel1neee.scs` (лежит в релизе v3.0.0) в `<Документы>\Euro Truck Simulator 2\mod\`.
+3. Запусти ETS2 в режиме **`64-bit` + `DirectX 11`**. Рекомендуемый мод на камеру: **MotionCab**.
+- **Горячие клавиши:** **`Insert` / `Alt+F6` / Кнопка на руле** (Меню + автосохранение) • **`Alt+F9`** (Motion Blur) • **`Alt+F10`** (Перезагрузка INI и профиля авто)
+- **Сборка из исходников:** нужен **llvm-mingw** (`g++` Win64); все библиотеки в `third_party/` — запуск `.\build.ps1`.
 
 ---
 
-## 🇬🇧 English Summary
+<div align="center">
 
-<details>
-<summary><b>Click to expand v3.2.0 English Overview, Highlights & Setup Guide</b></summary>
+### ⭐ Нравится плагин / Enjoying the plugin?
+**Поставь ⭐ Star сверху справа и напиши фидбек в Discord: `fel1neee` — это помогает допиливать ETS2 и готовить порт на ATS!**  
+**Hit ⭐ Star at the top right & send your driving feedback on Discord: `fel1neee` — your feedback directly fuels ETS2 updates & the ATS port!**
 
-Native C++17 / DX11 plugin (`Win64`) transforming Euro Truck Simulator 2 passenger-car mods into a raw sim-grade driving experience with **Pure DirectInput8 500 Hz FFB**, per-wheel tire & brake thermals, surface grip, `Open / LSD / Welded` diffs, traffic slipstream, built-in 63+ car DB + Wikipedia spec parser, and an interactive **EN / RU** menu & Mini-HUD.
-
-### What's New in `v3.2.0`
-- **Clean Native Brake Cutoff (`+0x5c8` wheel brake torque instead of `+0x730`):** Leaves ETS2 pedal state intact for `DriveCtrl` and the automatic gearbox/clutch, fixing the `~0.35G` low-speed (`<45 km/h`) creep/anti-stall fight in 1st/reverse gear. Also lowers ABS active floor to `2.5 km/h` and safely restores native ETS2 braking when hauling a trailer (`has_trailer`).
-- **`Open Diff` Default Everywhere:** Removed forced `LSD` defaults from `Sport` & `Supercar` class presets — every car now starts on an honest `Open` differential unless switched or saved to a profile.
-- **Smart `Auto` Drivetrain Correction:** When `Drivetrain` is set to `Auto` and the Car DB / Wikipedia knows the real drivetrain differs from the mod's `.sii` axles, the plugin actively overrides ETS2 powered axles (`vdata + 0x520`).
-- **Pure Linear DI8 FFB — Zero Oscillation on Any Car Mod (500 Hz):** Killed steering pendulum/oscillation on both DD bases and quirky third-party car mods by removing discontinuous `returnAssist`/`centerOscBoost` crutches, sharing true 1 kHz axis velocity across driving devices, eliminating sub-ms batch velocity spikes, and filtering body-roll buzz out of `>11 Hz` bump impacts. Speed-progressive rack weight builds cleanly from `30 -> 300+ km/h`, pneumatic trail physically drops on front understeer/lockup, parking caster centers cleanly without pulling into the turn, and canned `Scrub` / `Engine Resonance` default to `0%`.
-- **Rebalanced Grip, Supercar Aero & TC:** Updated compound grip (`Slick 1.24`, `Semi-Slick 1.04`, `Street 0.84`), corrected Supercar downforce cap to `0.28 G` (`>90 km/h`), and tuned TC throttle cut & ETS2 recommended sliders (`Truck Stability / Suspension Stiffness 75–100%`, `Steering Sensitivity 100%`).
-
-### Installation & Hotkeys
-- Copy `ets2_car_enhance.dll` and `ets2_car_enhance.ini` to `<ETS2_DIR>\bin\win_x64\plugins\`. Launch **64-bit DirectX 11**.
-- **`Insert` / `Alt+F6` / Wheel Button** — Toggle menu • **`Alt+F9`** — Speed Motion Blur • **`Alt+F10`** — Reload INI & car profile.
-
-</details>
+</div>
