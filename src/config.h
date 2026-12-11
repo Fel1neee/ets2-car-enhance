@@ -12,7 +12,7 @@
 #include <cstring>
 #include "telemetry.h"
 
-#define PLUGIN_VERSION_STR "3.1.0"
+#define PLUGIN_VERSION_STR "3.2.0"
 #define PLUGIN_CONFIG_VERSION 3
 
 struct PluginConfig {
@@ -93,7 +93,7 @@ struct PluginConfig {
 
     bool  axle_physics_enabled = true;
     int   drive_override       = 0;     // 0=Auto, 1=FWD, 2=RWD, 3=AWD
-    int   diff_type            = 1;     // DiffType: 0=Open, 1=LSD, 2=Welded
+    int   diff_type            = 0;     // DiffType: 0=Open, 1=LSD, 2=Welded
     float lsd_lock_pct         = 45.0f; // 10..95%
     float steer_stabilizer     = 0.35f; // 0..1.0
     int   shifter_mode         = 0;     // ShifterMode: 0=Normal, 1=ShiftLock, 2=RevMatch
@@ -115,10 +115,10 @@ struct PluginConfig {
     float ffb_oversteer_sat   = 90.0f;  // 0..180%
     float ffb_bump_gain       = 70.0f;  // 0..150% Kerb & suspension bump impacts
     float ffb_road_gain       = 45.0f;  // 0..150% Road surface texture & shoulder pull
-    float ffb_scrub_gain      = 50.0f;  // 0..150%
+    float ffb_scrub_gain      = 0.0f;   // 0..150% (0% default: pure rack force without canned sine scrub)
     float ffb_min_force       = 0.0f;   // 0..25% (only for geared G29/Momo deadzone)
     float ffb_damper          = 10.0f;  // 0..60% (native hardware rack stabilization)
-    float ffb_engine_res      = 20.0f;  // 0..100% engine firing & column resonance
+    float ffb_engine_res      = 0.0f;   // 0..100% (0% default: pure steering FFB without canned motor buzz)
 
     // [UI]
     int   ui_theme          = 0;    // UiTheme (HydrogenDark default, no neon)
@@ -234,12 +234,12 @@ inline void apply_esp_level(int lvl) {
         g_cfg.max_yaw_decel      = 1.00f;
     } else {
         float t = static_cast<float>(lvl - 1) / 9.0f; // 0.0 .. 1.0 (1..10)
-        g_cfg.esp_strength       = 0.16f + t * 1.24f; // 0.16 .. 1.40
-        g_cfg.slip_esp_strength  = 0.14f + t * 1.32f; // 0.14 .. 1.46
-        g_cfg.esp_allow_slip_deg = 13.5f - t * 11.0f; // 13.5 deg (lvl 1) -> 2.5 deg (lvl 10)
-        g_cfg.tc_throttle_boost  = 1.01f + t * 0.45f; // 1.01 .. 1.46
-        g_cfg.esp_brake_drag     = 0.06f + t * 0.62f; // 0.06 .. 0.68
-        g_cfg.max_yaw_decel      = 1.15f + t * 2.35f; // 1.15 .. 3.50
+        g_cfg.esp_strength       = 0.25f + t * 1.45f; // 0.25 .. 1.70
+        g_cfg.slip_esp_strength  = 0.22f + t * 1.58f; // 0.22 .. 1.80
+        g_cfg.esp_allow_slip_deg = 10.0f - t * 8.60f; // 10.0 deg (lvl 1) -> 5.2 deg (lvl 6) -> 1.4 deg (lvl 10)
+        g_cfg.tc_throttle_boost  = 1.05f + t * 0.45f; // 1.05 .. 1.50
+        g_cfg.esp_brake_drag     = 0.08f + t * 0.58f; // 0.08 .. 0.66
+        g_cfg.max_yaw_decel      = 1.35f + t * 2.45f; // 1.35 .. 3.80
     }
     g_cfg.assist_enabled = (g_cfg.abs_level > 0 || g_cfg.esp_level > 0);
 }
@@ -249,9 +249,9 @@ inline void apply_tire_type(int type) {
     g_cfg.tire_type    = type;
     g_cfg.tire_enabled = true; // always enabled in v3.0
     switch (type) {
-        case 0: g_cfg.tire_grip = 1.20f; g_cfg.kamm_strength = 0.86f; break; // Slick
-        case 1: g_cfg.tire_grip = 0.98f; g_cfg.kamm_strength = 0.80f; break; // Semi-Slick
-        case 2: g_cfg.tire_grip = 0.80f; g_cfg.kamm_strength = 0.66f; break; // Street
+        case 0: g_cfg.tire_grip = 1.24f; g_cfg.kamm_strength = 0.86f; break; // Slick
+        case 1: g_cfg.tire_grip = 1.04f; g_cfg.kamm_strength = 0.80f; break; // Semi-Slick
+        case 2: g_cfg.tire_grip = 0.84f; g_cfg.kamm_strength = 0.66f; break; // Street
         case 3: g_cfg.tire_grip = 0.66f; g_cfg.kamm_strength = 0.56f; break; // Drift Tire
     }
 }
@@ -277,9 +277,9 @@ inline void apply_body_shape(int shape, bool updateCd = true) {
             if (updateCd && g_cfg.aero_cd_auto) g_cfg.aero_cd = 0.31f;
             break;
         case BodyShape::Supercar:
-            g_cfg.downforce_start_kmh = 85.0f;
-            g_cfg.downforce_g_at_300  = 0.24f;
-            g_cfg.downforce_max_g     = 0.40f;
+            g_cfg.downforce_start_kmh = 90.0f;
+            g_cfg.downforce_g_at_300  = 0.16f;
+            g_cfg.downforce_max_g     = 0.28f;
             if (updateCd && g_cfg.aero_cd_auto) g_cfg.aero_cd = 0.34f;
             break;
         case BodyShape::ClassicSUV:
@@ -322,10 +322,10 @@ inline void reset_ffb_stock_preset() {
     g_cfg.ffb_oversteer_sat   = 90.0f;
     g_cfg.ffb_bump_gain       = 70.0f;
     g_cfg.ffb_road_gain       = 45.0f;
-    g_cfg.ffb_scrub_gain      = 50.0f;
+    g_cfg.ffb_scrub_gain      = 0.0f;
     g_cfg.ffb_min_force       = 0.0f;
     g_cfg.ffb_damper          = 10.0f;
-    g_cfg.ffb_engine_res      = 20.0f;
+    g_cfg.ffb_engine_res      = 0.0f;
 }
 
 inline float auto_tire_width_for_class(CarClass cls) {
@@ -344,6 +344,10 @@ inline float auto_front_weight_for_class(CarClass cls) {
         case CarClass::Supercar: return 44.0f;
         default:                 return 52.0f;
     }
+}
+
+inline bool contains_ci(const char* hay, const char* needle) {
+    return std::strstr(hay, needle) != nullptr;
 }
 
 inline void apply_car_preset(CarClass cls) {
@@ -392,14 +396,22 @@ inline void apply_car_preset(CarClass cls) {
             apply_body_shape(static_cast<int>(BodyShape::HatchCoupe));
             apply_susp_preset(1);
             apply_abs_level(6);
-            apply_esp_level(4);
+            apply_esp_level(5);
             apply_tire_type(static_cast<int>(TireType::SemiSlick));
             apply_brake_type(static_cast<int>(BrakeType::Sport));
-            g_cfg.diff_type    = static_cast<int>(DiffType::LSD);
+            g_cfg.diff_type    = static_cast<int>(DiffType::Open);
             g_cfg.lsd_lock_pct = 45.0f;
             break;
 
-        case CarClass::Supercar:
+        case CarClass::Supercar: {
+            char nmLow[128] = {};
+            std::strncpy(nmLow, g_tel.car_name, sizeof(nmLow) - 1);
+            for (size_t i = 0; nmLow[i]; ++i) nmLow[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(nmLow[i])));
+            const char* classicKeys[] = { "countach", "diablo", "testarossa", "f40", "308", "miura", "eb110", "930", "964" };
+            bool isClassicSuper = false;
+            for (const char* k : classicKeys) {
+                if (contains_ci(nmLow, k)) { isClassicSuper = true; break; }
+            }
             g_cfg.downforce_enabled    = true;
             g_cfg.axle_physics_enabled = true;
             g_cfg.bump_stability       = true;
@@ -407,15 +419,21 @@ inline void apply_car_preset(CarClass cls) {
             g_cfg.weight_front_pct     = 44.0f; // mid/rear biased weight
             g_cfg.brake_bias_pct       = 58.0f;
             g_cfg.staggered_rear_mm    = 50.0f; // e.g. 245F / 295R
-            apply_body_shape(static_cast<int>(BodyShape::Supercar));
-            apply_susp_preset(2);
-            apply_abs_level(7);
-            apply_esp_level(5);
-            apply_tire_type(static_cast<int>(TireType::Slick));
-            apply_brake_type(static_cast<int>(BrakeType::CarbonCeramic));
-            g_cfg.diff_type    = static_cast<int>(DiffType::LSD);
-            g_cfg.lsd_lock_pct = 60.0f;
+            apply_body_shape(static_cast<int>(isClassicSuper ? BodyShape::HatchCoupe : BodyShape::Supercar));
+            if (isClassicSuper) {
+                g_cfg.downforce_start_kmh = 115.0f;
+                g_cfg.downforce_g_at_300  = 0.06f;
+                g_cfg.downforce_max_g     = 0.11f;
+            }
+            apply_susp_preset(isClassicSuper ? 1 : 2);
+            apply_abs_level(isClassicSuper ? 0 : 7);
+            apply_esp_level(isClassicSuper ? 0 : 5);
+            apply_tire_type(static_cast<int>(isClassicSuper ? TireType::SemiSlick : TireType::Slick));
+            apply_brake_type(static_cast<int>(isClassicSuper ? BrakeType::Sport : BrakeType::CarbonCeramic));
+            g_cfg.diff_type    = static_cast<int>(DiffType::Open);
+            g_cfg.lsd_lock_pct = isClassicSuper ? 45.0f : 60.0f;
             break;
+        }
 
         case CarClass::Truck:
             g_cfg.downforce_enabled    = false;
@@ -430,10 +448,6 @@ inline void apply_car_preset(CarClass cls) {
         default:
             break;
     }
-}
-
-inline bool contains_ci(const char* hay, const char* needle) {
-    return std::strstr(hay, needle) != nullptr;
 }
 
 inline CarClass classify_vehicle(
@@ -574,7 +588,7 @@ inline void load_config() {
     // System / Drivetrain
     g_cfg.axle_physics_enabled = read_ini_int("Axle", "enabled", 1, g_ini_path) != 0;
     g_cfg.drive_override       = clamp_cfg_i(read_ini_int("Axle", "drive_override", 0, g_ini_path), 0, 3);
-    g_cfg.diff_type            = clamp_cfg_i(read_ini_int("Axle", "diff_type", 1, g_ini_path), 0, 2);
+    g_cfg.diff_type            = clamp_cfg_i(read_ini_int("Axle", "diff_type", 0, g_ini_path), 0, 2);
     g_cfg.lsd_lock_pct         = clamp_cfg_f(read_ini_float("Axle", "lsd_lock_pct", 45.0f, g_ini_path), 10.0f, 95.0f);
     g_cfg.steer_stabilizer     = clamp_cfg_f(read_ini_float("Axle", "steer_stabilizer", 0.35f, g_ini_path), 0.0f, 1.0f);
     g_cfg.shifter_mode         = clamp_cfg_i(read_ini_int("Axle", "shifter_mode", 0, g_ini_path), 0, 2);
@@ -605,10 +619,10 @@ inline void load_config() {
     g_cfg.ffb_oversteer_sat   = clamp_cfg_f(read_ini_float("FFB", "oversteer_sat", 90.0f, g_ini_path), 0.0f, 180.0f);
     g_cfg.ffb_bump_gain       = clamp_cfg_f(read_ini_float("FFB", "bump_gain", 70.0f, g_ini_path), 0.0f, 150.0f);
     g_cfg.ffb_road_gain       = clamp_cfg_f(read_ini_float("FFB", "road_gain", 45.0f, g_ini_path), 0.0f, 150.0f);
-    g_cfg.ffb_scrub_gain      = clamp_cfg_f(read_ini_float("FFB", "scrub_gain", 50.0f, g_ini_path), 0.0f, 150.0f);
+    g_cfg.ffb_scrub_gain      = clamp_cfg_f(read_ini_float("FFB", "scrub_gain", 0.0f, g_ini_path), 0.0f, 150.0f);
     g_cfg.ffb_min_force       = clamp_cfg_f(read_ini_float("FFB", "min_force", 0.0f, g_ini_path), 0.0f, 25.0f);
     g_cfg.ffb_damper          = clamp_cfg_f(read_ini_float("FFB", "damper", 10.0f, g_ini_path), 0.0f, 60.0f);
-    g_cfg.ffb_engine_res      = clamp_cfg_f(read_ini_float("FFB", "engine_res", 20.0f, g_ini_path), 0.0f, 100.0f);
+    g_cfg.ffb_engine_res      = clamp_cfg_f(read_ini_float("FFB", "engine_res", 0.0f, g_ini_path), 0.0f, 100.0f);
 
     // UI
     g_cfg.ui_theme          = clamp_cfg_i(read_ini_int("UI", "ui_theme", 0, g_ini_path), 0, 3);
@@ -749,6 +763,10 @@ inline bool load_car_profile(const char* slug) {
     }
 
     if (g_cfgCsInit) EnterCriticalSection(&g_cfgCs);
+    g_cfg.downforce_enabled    = true;
+    g_cfg.tire_enabled         = true;
+    g_cfg.axle_physics_enabled = true;
+    g_cfg.bump_stability       = true;
     apply_body_shape(read_ini_int("Profile", "body_shape", g_cfg.body_shape, pPath), false);
     g_cfg.aero_cd_auto       = read_ini_int("Profile", "aero_cd_auto", g_cfg.aero_cd_auto ? 1 : 0, pPath) != 0;
     g_cfg.aero_cd            = clamp_cfg_f(read_ini_float("Profile", "aero_cd", g_cfg.aero_cd, pPath), 0.22f, 0.55f);

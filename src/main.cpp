@@ -10,6 +10,7 @@
 #include "common/scssdk_telemetry_common_configs.h"
 #include "common/scssdk_telemetry_common_channels.h"
 #include "common/scssdk_telemetry_truck_common_channels.h"
+#include "common/scssdk_telemetry_trailer_common_channels.h"
 
 #include "config.h"
 #include "telemetry.h"
@@ -187,6 +188,7 @@ static SCSAPI_VOID on_configuration(const scs_event_t, const void* const event_i
     if (frontPowered && rearPowered) detDrive = DriveType::AWD;
     else if (frontPowered)           detDrive = DriveType::FWD;
     else if (rearPowered)            detDrive = DriveType::RWD;
+    g_tel.mod_native_drive.store(static_cast<int>(detDrive), std::memory_order_relaxed);
     g_tel.detected_drive.store(static_cast<int>(detDrive), std::memory_order_relaxed);
     g_tel.mod_strict_fwd.store(frontPowered && !rearPowered, std::memory_order_relaxed);
     g_tel.mod_strict_rwd.store(!frontPowered && rearPowered, std::memory_order_relaxed);
@@ -398,6 +400,8 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
     regF(SCS_TELEMETRY_TRUCK_CHANNEL_engine_rpm,             &g_tel.rpm);
     regB(SCS_TELEMETRY_TRUCK_CHANNEL_wipers,                 &g_tel.wipers);
     regB(SCS_TELEMETRY_TRUCK_CHANNEL_parking_brake,          &g_tel.parking_brake);
+    regB(SCS_TELEMETRY_TRAILER_CHANNEL_connected,            &g_tel.has_trailer);
+    regB("trailer.0.connected",                              &g_tel.has_trailer);
     regF(SCS_TELEMETRY_TRUCK_CHANNEL_navigation_speed_limit, &g_tel.nav_speed_limit_mps);
     regF(SCS_TELEMETRY_TRUCK_CHANNEL_navigation_distance,    &g_tel.nav_dist_m);
     regF(SCS_TELEMETRY_TRUCK_CHANNEL_navigation_time,        &g_tel.nav_eta_s);

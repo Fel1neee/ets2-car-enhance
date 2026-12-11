@@ -744,19 +744,34 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
         } else if (useSynth) {
             PluginConfig cfgSnap = get_cfg_snapshot();
             bool  diAxisOk = curTd->hasLastLX;
+            float rawVelCar = st.steerVelFallback;
+            if (diAxisOk) {
+                rawVelCar = static_cast<float>(curTd->inputAxisSign) * curTd->velSmooth;
+            } else {
+                // If ETS2 reads wheel axis through another DI device handle than the FFB effect handle, share its 1kHz velocity!
+                for (const auto& d : g_devices) {
+                    if (!d.isKeyboard && (d.isWheel || d.hasFfbCaps || d.isDrivingDev) && d.hasLastLX) {
+                        double age = (g_qpcFreq.QuadPart > 0)
+                                   ? (static_cast<double>(nowQpc.QuadPart - d.lastVelQpc.QuadPart) / static_cast<double>(g_qpcFreq.QuadPart))
+                                   : 1.0;
+                        if (age >= 0.0 && age < 0.08) {
+                            diAxisOk  = true;
+                            rawVelCar = static_cast<float>(d.inputAxisSign) * d.velSmooth;
+                            break;
+                        }
+                    }
+                }
+            }
             // Verified live on wheel: with dir0=+10000 motor polarity mapping is -1.0f;
             // decouple FFB sign from inputAxisSign and expose explicit reversal only via cfgSnap.ffb_invert.
             constexpr float carToDi = -1.0f;
             g_tel.dbg_di_axis_sign.store(cfgSnap.ffb_invert ? 1 : -1, std::memory_order_relaxed);
-            // Express angular steering velocity strictly in car frame (+ = turning LEFT) before mapping to DI motor polarity
-            float rawVelCar = diAxisOk ? (static_cast<float>(curTd->inputAxisSign) * curTd->velSmooth) : st.steerVelFallback;
             auto  clampL    = [](float v, float lo, float hi) { return (v < lo) ? lo : ((v > hi) ? hi : v); };
 
-            // 1. CSP Decoupled Gyro Precession + Anti-Pendulum Return Damper (kills 23Nm DD rebound snapback while keeping turn-in light)
-            float returnAssist = ((st.carTorque * rawVelCar) < -0.004f)
-                               ? (1.0f + 1.25f * clampL(std::fabs(st.carTorque) * 1.4f, 0.0f, 1.0f))
-                               : 1.0f;
-            float gyroDI = clampL(rawVelCar * st.gyroScale * returnAssist * carToDi, -0.36f, 0.36f);
+            // 1. Pure Linear CSP Gyro Precession (ZERO discontinuous returnAssist / centerOscBoost crutches, NEVER lagged fallback!)
+            float gyroDI = diAxisOk
+                         ? clampL(rawVelCar * st.gyroScale * carToDi, -0.35f, 0.35f)
+                         : 0.0f;
             dbgGyro = gyroDI;
 
             // 2. Software Damper & Parking Scrub ONLY when hardware condition effects aren't supported
@@ -831,7 +846,7 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
             }
 
             float rackTorque = (st.carTorque * carToDi + gyroDI + swDamperDI + swFricDI) * ogNorm;
-            float effectsSum = (st.bumpPart * carToDi + engineResPart + texPart + scrubPart + dsPulse) * fxScale;
+            float effectsSum = clampL((st.bumpPart * carToDi + engineResPart + texPart + scrubPart + dsPulse) * fxScale, -0.26f, 0.26f);
             float rawSum     = rackTorque + effectsSum;
 
             // Gear-wheel deadzone boost strictly when min_force > 0 (smooth ramp from 0.6%)
@@ -1081,12 +1096,15 @@ void inspect_device_data(IDirectInputDevice8W* dev, DWORD cbObj, LPDIDEVICEOBJEC
     TrackedDevice* td = ensure_device_tracked_locked(dev);
     if (td && !td->isKeyboard) {
         td->isAcquired = true;
+        bool hasAxisSample = false;
+        int  lastAxisSample = 0;
         constexpr DWORD kBtnBase = sizeof(LONG) * 8 + sizeof(DWORD) * 4; // 48 == offsetof(DIJOYSTATE/2, rgbButtons)
         for (DWORD i = 0; i < count; ++i) {
             const auto* obj = reinterpret_cast<const DIDEVICEOBJECTDATA*>(
                 reinterpret_cast<const uint8_t*>(rgdod) + static_cast<size_t>(i) * cbObj);
-            if ((td->isWheel || td->hasFfbCaps) && obj->dwOfs == td->xAxisOfs) {
-                update_steer_sample_locked(*td, dev, static_cast<int>(static_cast<LONG>(obj->dwData)));
+            if ((td->isWheel || td->hasFfbCaps || td->isDrivingDev) && obj->dwOfs == td->xAxisOfs) {
+                lastAxisSample = static_cast<int>(static_cast<LONG>(obj->dwData));
+                hasAxisSample  = true;
             } else if (!td->hasCustomFormat && obj->dwOfs >= kBtnBase && obj->dwOfs < kBtnBase + 128) {
                 int btnIdx = static_cast<int>(obj->dwOfs - kBtnBase);
                 int btnNum = btnIdx + 1;
@@ -1110,6 +1128,10 @@ void inspect_device_data(IDirectInputDevice8W* dev, DWORD cbObj, LPDIDEVICEOBJEC
                     }
                 }
             }
+        }
+        // Sample steering velocity ONCE per batch using final axis position so multi-packet bursts don't create sub-ms dt spikes
+        if (hasAxisSample) {
+            update_steer_sample_locked(*td, dev, lastAxisSample);
         }
     }
     LeaveCriticalSection(&g_diCs);
@@ -1164,7 +1186,7 @@ void inspect_device_state(IDirectInputDevice8W* dev, DWORD cbData, LPVOID lpvDat
                     g_tel.dbg_last_wheel_btn.store(0, std::memory_order_relaxed);
                 }
             }
-            if ((td->isWheel || td->hasFfbCaps) && cbData >= td->xAxisOfs + sizeof(LONG)) {
+            if ((td->isWheel || td->hasFfbCaps || td->isDrivingDev) && cbData >= td->xAxisOfs + sizeof(LONG)) {
                 LONG rawX = *reinterpret_cast<const LONG*>(bytes + td->xAxisOfs);
                 update_steer_sample_locked(*td, dev, static_cast<int>(rawX));
             }

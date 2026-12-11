@@ -902,7 +902,7 @@ void draw_page_aero(const ThemePalette& pal) {
     const char* sTitle = L(body_shape_name_en(static_cast<BodyShape>(shape)), body_shape_name_ru(static_cast<BodyShape>(shape)));
     const char* maxStr = (shape == 0) ? "Max 0.14 G | >100 km/h"
                        : (shape == 1) ? "Max 0.23 G | >90 km/h"
-                       : (shape == 2) ? "Max 0.40 G | >85 km/h"
+                       : (shape == 2) ? "Max 0.28 G | >90 km/h"
                                       : "Max 0.08 G | >110 km/h";
     const char* proTxt = (shape == 0) ? L("+ Clean laminar flow\n+ Top straight speed", "+ Чистый поток, низкий Cd\n+ Макс. скорость по прямой")
                        : (shape == 1) ? L("+ Balanced corner grip\n+ Predictable lift-off", "+ Баланс прижима и драга\n+ Стабильный вход в поворот")
@@ -1369,10 +1369,10 @@ void draw_page_settings(const ThemePalette& pal) {
     ImGui::Separator();
     draw_section_label(L("Recommended ETS2 Game Settings:", "Рекомендуемые настройки в самой ETS2:"), pal);
     ImGui::TextWrapped("%s", L(
-        "Braking Intensity: 50% | Truck Stability: 35-50% | Trailer Stability: 50% | "
-        "Suspension Stiffness: 50% | Driveshaft Torque: 30-50%. Disable conflicting third-party physics.sii mods.",
-        "Интенсивность торможения: 50% | Устойчивость тягача: 35-50% | Жёсткость подвески: 50% | "
-        "Момент кардана: 30-50%. Отключите сторонние моды на физику, иначе настройки наложатся!"));
+        "Braking Intensity: 50% | Truck Stability: 75-100% | Trailer Stability: 50-75% | "
+        "Suspension Stiffness: 75-100% | Driveshaft Torque: 30-50% | Steering Sensitivity: 100%. Disable third-party physics.sii mods.",
+        "Интенсивность торможения: 50% | Устойчивость тягача: 75-100% | Жёсткость подвески: 75-100% | "
+        "Момент кардана: 30-50% | Чувствительность руля: 100%. Отключите сторонние моды на физику!"));
 
     if (ImGui::TreeNode(L("Advanced Modules & Diagnostics", "Дополнительные модули и диагностика"))) {
         ImGui::Checkbox(L("Force Feedback Override", "Перехват отдачи руля (FFB)"), &g_cfg.mod_ffb_hook);

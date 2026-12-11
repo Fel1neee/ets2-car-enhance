@@ -178,6 +178,7 @@ struct TelemetryState {
     std::atomic<bool>    running{false};
     std::atomic<bool>    wipers{false};
     std::atomic<bool>    parking_brake{false};
+    std::atomic<bool>    has_trailer{false};
 
     // World placement (from SCS truck.world.placement) for exact player-vs-AI vehicle matching
     std::atomic<double>  world_x{0.0};
@@ -199,7 +200,8 @@ struct TelemetryState {
 
     // Detected vehicle & control config from SCS_TELEMETRY_EVENT_configuration
     std::atomic<int>      detected_class{0};
-    std::atomic<int>      detected_drive{0}; // DriveType (FWD/RWD/AWD)
+    std::atomic<int>      detected_drive{0};   // Effective auto DriveType (SDK or Wiki/DB corrected)
+    std::atomic<int>      mod_native_drive{0}; // Raw DriveType reported by SCS mod before Wiki/DB override
     std::atomic<int>      control_shifter{0}; // ControlShifterType
     std::atomic<float>    car_rpm_limit{0.0f};
     std::atomic<uint32_t> car_wheel_count{0};
@@ -308,6 +310,19 @@ struct TelemetryState {
 
 inline TelemetryState g_tel;
 inline scs_log_t g_scs_log = nullptr;
+
+// Returns effective native drivetrain override (0 = keep mod's native axles, 1=FWD, 2=RWD, 3=AWD).
+// When Drive Override is Auto (0) and Wiki/DB corrected detected_drive != mod_native_drive, actively converts ETS2 axles.
+inline int resolve_target_native_drive(int driveOverride, int carClass) {
+    if (carClass == static_cast<int>(CarClass::Truck)) return 0;
+    if (driveOverride >= 1 && driveOverride <= 3) return driveOverride;
+    int det = g_tel.detected_drive.load(std::memory_order_relaxed);
+    int modNat = g_tel.mod_native_drive.load(std::memory_order_relaxed);
+    if (det >= 1 && det <= 3 && modNat >= 1 && modNat <= 3 && det != modNat) {
+        return det;
+    }
+    return 0;
+}
 
 inline void init_telemetry_sync() {
     if (!g_tel.car_cs_init) {
