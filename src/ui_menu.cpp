@@ -196,22 +196,174 @@ void draw_section_label(const char* txt, const ThemePalette& pal) {
 }
 
 // =============================================================================
-// Redesigned Hydrogen Dark Mini-HUD (Compact + Full CarHUD mode)
+// 7-Segment Vector Digits & Styled Text Helpers for Motorsport HUD
+// =============================================================================
+void draw_7seg_char(ImDrawList* dl, ImVec2 p0, float charW, float charH, float thick, char ch, ImU32 col) {
+    // Lower 7 bits: 0=a(top), 1=b(TR), 2=c(BR), 3=d(bot), 4=e(BL), 5=f(TL), 6=g(mid)
+    // Extra bits:   0x0100 = N-diagonal (TL -> BR), 0x0200 = R-leg (center -> BR)
+    uint16_t mask = 0;
+    switch (ch) {
+        case '0': mask = 0x003F; break;
+        case '1': mask = 0x0006; break;
+        case '2': mask = 0x005B; break;
+        case '3': mask = 0x004F; break;
+        case '4': mask = 0x0066; break;
+        case '5': mask = 0x006D; break;
+        case '6': mask = 0x007D; break;
+        case '7': mask = 0x0007; break;
+        case '8': mask = 0x007F; break;
+        case '9': mask = 0x006F; break;
+        case '-': mask = 0x0040; break;
+        case 'A': mask = 0x0077; break;
+        case 'B': mask = 0x007C; break;
+        case 'C': mask = 0x0039; break;
+        case 'D': mask = 0x005E; break;
+        case 'E': mask = 0x0079; break;
+        case 'F': mask = 0x0071; break;
+        case 'G': mask = 0x003D; break;
+        case 'H': mask = 0x0076; break;
+        case 'I': mask = 0x0006; break;
+        case 'L': mask = 0x0038; break;
+        case 'N': mask = 0x0136; break; // full-height f+e + b+c + diagonal TL->BR
+        case 'O': mask = 0x003F; break;
+        case 'P': mask = 0x0073; break;
+        case 'R': mask = 0x0273; break; // full-height P + diagonal leg
+        case 'S': mask = 0x006D; break;
+        case 'T': mask = 0x0078; break;
+        case 'U': mask = 0x003E; break;
+        default:  mask = 0x0000; break;
+    }
+    if (mask == 0) return;
+
+    float ht    = thick * 0.5f;
+    float gap   = std::max(0.75f, thick * 0.28f);
+    float bevel = ht * 0.90f;
+    float slope = 0.085f; // clean motorsport forward slant (top leans right)
+    auto xSkew  = [&](float x, float y) { return x + (p0.y + charH * 0.5f - y) * slope; };
+
+    float yT = p0.y + ht;
+    float yM = p0.y + charH * 0.5f;
+    float yB = p0.y + charH - ht;
+    float xL = p0.x + ht;
+    float xR = p0.x + charW - ht;
+
+    auto hseg = [&](float y) {
+        float lx = xSkew(xL, y) + gap;
+        float rx = xSkew(xR, y) - gap;
+        if (rx <= lx + 2.0f * bevel) return;
+        ImVec2 pts[6] = {
+            ImVec2(lx, y),
+            ImVec2(lx + bevel, y - ht),
+            ImVec2(rx - bevel, y - ht),
+            ImVec2(rx, y),
+            ImVec2(rx - bevel, y + ht),
+            ImVec2(lx + bevel, y + ht)
+        };
+        dl->AddConvexPolyFilled(pts, 6, col);
+    };
+    auto vseg = [&](float xBase, float y0, float y1) {
+        float yt = y0 + gap;
+        float yb = y1 - gap;
+        if (yb <= yt + 2.0f * bevel) return;
+        float xt = xSkew(xBase, yt);
+        float xb = xSkew(xBase, yb);
+        ImVec2 pts[6] = {
+            ImVec2(xt, yt),
+            ImVec2(xSkew(xBase, yt + bevel) + ht, yt + bevel),
+            ImVec2(xSkew(xBase, yb - bevel) + ht, yb - bevel),
+            ImVec2(xb, yb),
+            ImVec2(xSkew(xBase, yb - bevel) - ht, yb - bevel),
+            ImVec2(xSkew(xBase, yt + bevel) - ht, yt + bevel)
+        };
+        dl->AddConvexPolyFilled(pts, 6, col);
+    };
+    auto diag_bar = [&](ImVec2 a, ImVec2 b, float w) {
+        float dx = b.x - a.x, dy = b.y - a.y;
+        float len = std::sqrt(dx * dx + dy * dy);
+        if (len < 1.0f) return;
+        float nx = (-dy / len) * (w * 0.5f);
+        float ny = ( dx / len) * (w * 0.5f);
+        ImVec2 q[4] = {
+            ImVec2(a.x + nx, a.y + ny),
+            ImVec2(b.x + nx, b.y + ny),
+            ImVec2(b.x - nx, b.y - ny),
+            ImVec2(a.x - nx, a.y - ny)
+        };
+        dl->AddQuadFilled(q[0], q[1], q[2], q[3], col);
+    };
+
+    if (mask & 0x0001) hseg(yT);
+    if (mask & 0x0002) vseg(xR, yT, yM);
+    if (mask & 0x0004) vseg(xR, yM, yB);
+    if (mask & 0x0008) hseg(yB);
+    if (mask & 0x0010) vseg(xL, yM, yB);
+    if (mask & 0x0020) vseg(xL, yT, yM);
+    if (mask & 0x0040) hseg(yM);
+    if (mask & 0x0100) {
+        diag_bar(ImVec2(xSkew(xL + ht * 0.6f, yT + ht * 0.8f), yT + ht * 0.8f),
+                 ImVec2(xSkew(xR - ht * 0.6f, yB - ht * 0.8f), yB - ht * 0.8f), thick * 0.92f);
+    }
+    if (mask & 0x0200) {
+        diag_bar(ImVec2(xSkew(xL + charW * 0.36f, yM + ht * 0.4f), yM + ht * 0.4f),
+                 ImVec2(xSkew(xR - ht * 0.3f, yB), yB), thick * 0.95f);
+    }
+}
+
+void draw_7seg_text(ImDrawList* dl, ImVec2 centerPos, float charH, ImU32 col, const char* txt) {
+    int len = static_cast<int>(std::strlen(txt));
+    if (len <= 0) return;
+    float charW = charH * 0.56f;
+    float sp    = charH * 0.16f;
+    float thick = std::max(1.8f, charH * 0.135f);
+    float totalW = len * charW + (len - 1) * sp;
+    float x = centerPos.x - totalW * 0.5f;
+    float y = centerPos.y - charH * 0.5f;
+    for (int i = 0; i < len; ++i) {
+        if (txt[i] != ' ') {
+            draw_7seg_char(dl, ImVec2(x, y), charW, charH, thick, txt[i], col);
+        }
+        x += charW + sp;
+    }
+}
+
+void draw_styled_hud_value(ImDrawList* dl, ImVec2 centerPos, float pxSize, ImU32 col, const char* txt, int style) {
+    if (style == 1) {
+        draw_7seg_text(dl, centerPos, pxSize * 0.88f, col, txt);
+        return;
+    }
+    ImFont* f = (style == 2)
+              ? ((pxSize >= 24.0f && g_ui.font_big_bosch) ? g_ui.font_big_bosch : (g_ui.font_med_bosch ? g_ui.font_med_bosch : ImGui::GetFont()))
+              : ((pxSize >= 24.0f && g_ui.font_big_modern) ? g_ui.font_big_modern : ImGui::GetFont());
+    ImVec2 sz = f->CalcTextSizeA(pxSize, FLT_MAX, 0.0f, txt);
+    dl->AddText(f, pxSize, ImVec2(centerPos.x - sz.x * 0.5f, centerPos.y - sz.y * 0.5f), col, txt);
+}
+
+void draw_hud_image_rotated(ImDrawList* dl, ImTextureID tex, ImVec2 center, float hw, float hh, float ang, ImU32 tint) {
+    float c = std::cos(ang), s = std::sin(ang);
+    auto rot = [&](float lx, float ly) {
+        return ImVec2(center.x + lx * c - ly * s, center.y + lx * s + ly * c);
+    };
+    dl->AddImageQuad(tex, rot(-hw, -hh), rot(hw, -hh), rot(hw, hh), rot(-hw, hh),
+                     ImVec2(0, 0), ImVec2(1, 0), ImVec2(1, 1), ImVec2(0, 1), tint);
+}
+
+// =============================================================================
+// HUD 1: Motorsport Cluster + ABS/TC + Tachometer (3 Modes) + Big Speed + Pedals
 // =============================================================================
 void draw_mini_hud(const ThemePalette& pal) {
     if (!g_cfg.mini_hud_enabled) return;
     PluginConfig cfg = get_cfg_snapshot();
     float s = clamp_cfg_f(cfg.mini_hud_scale, 0.70f, 1.80f);
-    bool fullMode = (cfg.mini_hud_mode == 1);
 
-    float hudW = 356.0f * s;
-    float hudH = (fullMode ? 156.0f : 132.0f) * s;
+    float hudW = 258.0f * s;
+    float hudH = 224.0f * s;
 
     ImGuiIO& io = ImGui::GetIO();
     ImGuiCond posCond = g_ui.reset_hud_pos ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
     g_ui.reset_hud_pos = false;
     if (g_cfg.mini_hud_x < 0.0f || g_cfg.mini_hud_y < 0.0f) {
-        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f - hudW * 0.5f, io.DisplaySize.y - hudH - 14.0f), posCond);
+        float totalPairW = hudW + (cfg.hud2_enabled ? ((cfg.hud2_advisor ? 420.0f : 290.0f) * s + 10.0f * s) : 0.0f);
+        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f - totalPairW * 0.5f, io.DisplaySize.y - hudH - 14.0f), posCond);
     } else {
         ImGui::SetNextWindowPos(ImVec2(g_cfg.mini_hud_x, g_cfg.mini_hud_y), posCond);
     }
@@ -221,7 +373,7 @@ void draw_mini_hud(const ThemePalette& pal) {
                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoCollapse;
     if (!g_ui.menu_open) flags |= ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove;
 
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(pal.bg.x, pal.bg.y, pal.bg.z, 0.84f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(pal.bg.x, pal.bg.y, pal.bg.z, 0.86f));
     ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f * s);
@@ -237,130 +389,282 @@ void draw_mini_hud(const ThemePalette& pal) {
 
         ImVec2 wp = ImGui::GetWindowPos();
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        ImU32 lineCol = col_u32(pal.border, 0.65f);
+        ImU32 lineCol = col_u32(pal.border, 0.72f);
+
+        float leftW  = 170.0f * s;
+        float topH   = 38.0f * s;
+        float tachB  = 172.0f * s;
+
+        bool absAct  = g_tel.dbg_abs_active.load(std::memory_order_relaxed);
+        bool espAct  = g_tel.dbg_esp_active.load(std::memory_order_relaxed);
+        bool tcCut   = g_tel.dbg_tc_cut_active.load(std::memory_order_relaxed);
+        bool hb      = g_tel.dbg_handbrake_active.load(std::memory_order_relaxed) || g_tel.parking_brake.load(std::memory_order_relaxed);
+
+        int32_t gear = g_tel.gear.load(std::memory_order_relaxed);
+        float rpm    = g_tel.rpm.load(std::memory_order_relaxed);
+        float rpmLim = g_tel.car_rpm_limit.load(std::memory_order_relaxed);
+        if (rpmLim < 2000.0f) rpmLim = 7000.0f;
+        float rpmFrac = clamp_cfg_f(rpm / rpmLim, 0.0f, 1.05f);
+        float spdKmh  = std::fabs(g_tel.speed_mps.load(std::memory_order_relaxed)) * 3.6f;
+
+        // Dividers matching Mockup 1
+        dl->AddLine(ImVec2(wp.x + leftW, wp.y + 4.0f * s), ImVec2(wp.x + leftW, wp.y + hudH - 4.0f * s), lineCol, 1.2f);
+        dl->AddLine(ImVec2(wp.x + 4.0f * s, wp.y + topH), ImVec2(wp.x + leftW, wp.y + topH), lineCol, 1.2f);
+        dl->AddLine(ImVec2(wp.x + 4.0f * s, wp.y + tachB), ImVec2(wp.x + leftW, wp.y + tachB), lineCol, 1.2f);
+        dl->AddLine(ImVec2(wp.x + leftW * 0.5f, wp.y + 4.0f * s), ImVec2(wp.x + leftW * 0.5f, wp.y + topH), lineCol, 1.2f);
+
+        // 1. Top-Left Boxes: ABS LVL & TC LVL (translucent yellow glow when active!)
+        auto draw_assist_box = [&](float x0, float x1, const char* lbl, int lvl, bool triggered, bool hardCut) {
+            if (lvl > 0 && triggered) {
+                ImU32 fillCol = hardCut ? IM_COL32(245, 165, 25, 130) : IM_COL32(245, 205, 35, 108);
+                ImU32 rimCol  = hardCut ? IM_COL32(255, 195, 45, 235) : IM_COL32(255, 225, 70, 220);
+                dl->AddRectFilled(ImVec2(wp.x + x0 + 2.0f * s, wp.y + 2.0f * s), ImVec2(wp.x + x1 - 2.0f * s, wp.y + topH - 2.0f * s), fillCol, 5.0f * s);
+                dl->AddRect(ImVec2(wp.x + x0 + 2.0f * s, wp.y + 2.0f * s), ImVec2(wp.x + x1 - 2.0f * s, wp.y + topH - 2.0f * s), rimCol, 5.0f * s, 0, 1.4f);
+            }
+            float midX = wp.x + 0.5f * (x0 + x1);
+            ImU32 txtCol = (lvl == 0) ? col_u32(pal.textDim, 0.85f)
+                         : (triggered ? IM_COL32(255, 240, 165, 255) : col_u32(pal.text));
+            ImFont* fSmall = ImGui::GetFont();
+            ImVec2 lSz = fSmall->CalcTextSizeA(11.0f * s, FLT_MAX, 0.0f, lbl);
+            dl->AddText(fSmall, 11.0f * s, ImVec2(midX - lSz.x * 0.5f, wp.y + 3.0f * s), col_u32(pal.textDim), lbl);
+            char valStr[8];
+            if (lvl == 0) std::snprintf(valStr, sizeof(valStr), "OFF");
+            else          std::snprintf(valStr, sizeof(valStr), "%d", lvl);
+            draw_styled_hud_value(dl, ImVec2(midX, wp.y + 25.0f * s), 15.0f * s, txtCol, valStr, cfg.hud_digit_style);
+        };
+        draw_assist_box(0.0f, leftW * 0.5f, "ABS", cfg.abs_level, absAct, absAct);
+        draw_assist_box(leftW * 0.5f, leftW, "TC", cfg.esp_level, (tcCut || espAct), tcCut);
+
+        // 2. Center-Left Circle: Tachometer + Gear (Analog / Digital / Bosch Exact RPM) + Shift Flash
+        bool needShiftFlash = (gear > 0 && rpmFrac >= 0.90f);
+        float pulse = needShiftFlash ? (0.5f + 0.5f * std::sin(static_cast<float>(ImGui::GetTime()) * 42.0f)) : 0.0f;
+        if (needShiftFlash && pulse > 0.15f) {
+            dl->AddRectFilled(
+                ImVec2(wp.x + 3.0f * s, wp.y + topH + 3.0f * s),
+                ImVec2(wp.x + leftW - 3.0f * s, wp.y + tachB - 3.0f * s),
+                IM_COL32(235, 55, 45, static_cast<int>(95.0f * pulse)), 6.0f * s);
+        }
+
+        ImVec2 tc(wp.x + leftW * 0.5f, wp.y + 0.5f * (topH + tachB));
+        float R = 56.0f * s;
+        dl->AddCircleFilled(tc, R, IM_COL32(14, 17, 23, 220), 40);
+        ImU32 ringBorder = needShiftFlash
+                         ? IM_COL32(255, 75, 60, static_cast<int>(170.0f + 85.0f * pulse))
+                         : col_u32(pal.border, 0.9f);
+        dl->AddCircle(tc, R, ringBorder, 40, (needShiftFlash ? 2.2f : 1.4f) * s);
+
+        constexpr float kStartAng = 2.3561945f; // 135 deg
+        constexpr float kSweepAng = 4.7123890f; // 270 deg
+        char gStr[8];
+        if (gear == 0)      std::snprintf(gStr, sizeof(gStr), "N");
+        else if (gear < 0)  std::snprintf(gStr, sizeof(gStr), "R");
+        else                std::snprintf(gStr, sizeof(gStr), "%d", gear);
+
+        ImU32 gearCol = (gear == 0) ? col_u32(pal.textDim)
+                      : (needShiftFlash ? IM_COL32(255, 95, 80, 255) : col_u32(pal.accent));
+
+        if (cfg.hud_tach_mode == 0) {
+            // Mode 0: Analog needle dial + Gear inside
+            int maxK = static_cast<int>(std::ceil(rpmLim / 1000.0f));
+            if (maxK < 4) maxK = 7;
+            if (maxK > 12) maxK = 12;
+            int totalTicks = maxK * 2;
+            for (int ti = 0; ti <= totalTicks; ++ti) {
+                float tf = static_cast<float>(ti) / static_cast<float>(totalTicks);
+                float a = kStartAng + tf * kSweepAng;
+                bool major = (ti % 2) == 0;
+                bool redZone = (tf * static_cast<float>(maxK) * 1000.0f) >= rpmLim * 0.87f;
+                float rIn  = (major ? 44.0f : 48.5f) * s;
+                float rOut = 53.0f * s;
+                ImU32 tkCol = redZone ? IM_COL32(235, 65, 60, 240) : (major ? col_u32(pal.text, 0.9f) : col_u32(pal.textDim, 0.55f));
+                dl->AddLine(
+                    ImVec2(tc.x + std::cos(a) * rIn, tc.y + std::sin(a) * rIn),
+                    ImVec2(tc.x + std::cos(a) * rOut, tc.y + std::sin(a) * rOut),
+                    tkCol, (major ? 1.8f : 1.0f) * s);
+            }
+            float needleFrac = clamp_cfg_f(rpm / (static_cast<float>(maxK) * 1000.0f), 0.0f, 1.02f);
+            float nAng = kStartAng + needleFrac * kSweepAng;
+            dl->AddLine(
+                ImVec2(tc.x - std::cos(nAng) * 10.0f * s, tc.y - std::sin(nAng) * 10.0f * s),
+                ImVec2(tc.x + std::cos(nAng) * 46.0f * s, tc.y + std::sin(nAng) * 46.0f * s),
+                IM_COL32(245, 70, 60, 250), 2.4f * s);
+            dl->AddCircleFilled(tc, 4.5f * s, IM_COL32(32, 36, 46, 255));
+            dl->AddCircle(tc, 4.5f * s, IM_COL32(245, 70, 60, 220), 12, 1.2f * s);
+            draw_styled_hud_value(dl, ImVec2(tc.x, tc.y + 23.0f * s), 22.0f * s, gearCol, gStr, cfg.hud_digit_style);
+        } else if (cfg.hud_tach_mode == 1) {
+            // Mode 1: Digital arc + huge centered Gear
+            int segs = 36;
+            for (int si = 0; si < segs; ++si) {
+                float f0 = static_cast<float>(si) / static_cast<float>(segs);
+                float f1 = static_cast<float>(si + 1) / static_cast<float>(segs);
+                float a0 = kStartAng + f0 * kSweepAng;
+                float a1 = kStartAng + f1 * kSweepAng;
+                bool lit = (f0 <= rpmFrac);
+                ImU32 segC = !lit ? IM_COL32(30, 34, 44, 210)
+                           : (f0 > 0.88f ? IM_COL32(240, 65, 60, 255)
+                                         : (f0 > 0.74f ? IM_COL32(245, 175, 45, 255) : col_u32(pal.accent)));
+                dl->AddLine(
+                    ImVec2(tc.x + std::cos(a0) * 48.0f * s, tc.y + std::sin(a0) * 48.0f * s),
+                    ImVec2(tc.x + std::cos(a1) * 48.0f * s, tc.y + std::sin(a1) * 48.0f * s),
+                    segC, 6.0f * s);
+            }
+            draw_styled_hud_value(dl, ImVec2(tc.x, tc.y - 2.0f * s), 34.0f * s, gearCol, gStr, cfg.hud_digit_style);
+            char rpmK[16];
+            std::snprintf(rpmK, sizeof(rpmK), "%.1fk", rpm * 0.001f);
+            ImFont* fB = g_ui.font_med_bosch ? g_ui.font_med_bosch : ImGui::GetFont();
+            ImVec2 rSz = fB->CalcTextSizeA(12.0f * s, FLT_MAX, 0.0f, rpmK);
+            dl->AddText(fB, 12.0f * s, ImVec2(tc.x - rSz.x * 0.5f, tc.y + 24.0f * s), col_u32(pal.textDim), rpmK);
+        } else {
+            // Mode 2: Bosch Motorsport — segmented radial LED ring + big Gear + EXACT RPM readout!
+            int blocks = 24;
+            for (int bi = 0; bi < blocks; ++bi) {
+                float f0 = static_cast<float>(bi) / static_cast<float>(blocks);
+                float aMid = kStartAng + (f0 + 0.5f / static_cast<float>(blocks)) * kSweepAng;
+                float da = (kSweepAng / static_cast<float>(blocks)) * 0.34f;
+                bool lit = (f0 <= rpmFrac);
+                ImU32 bCol = !lit ? IM_COL32(32, 36, 46, 200)
+                           : (f0 > 0.87f ? IM_COL32(245, 65, 55, 255)
+                                         : (f0 > 0.72f ? IM_COL32(245, 180, 45, 255) : col_u32(pal.accent)));
+                float r0 = 43.0f * s, r1 = 51.5f * s;
+                ImVec2 q[4] = {
+                    ImVec2(tc.x + std::cos(aMid - da) * r0, tc.y + std::sin(aMid - da) * r0),
+                    ImVec2(tc.x + std::cos(aMid + da) * r0, tc.y + std::sin(aMid + da) * r0),
+                    ImVec2(tc.x + std::cos(aMid + da) * r1, tc.y + std::sin(aMid + da) * r1),
+                    ImVec2(tc.x + std::cos(aMid - da) * r1, tc.y + std::sin(aMid - da) * r1)
+                };
+                dl->AddQuadFilled(q[0], q[1], q[2], q[3], bCol);
+            }
+            draw_styled_hud_value(dl, ImVec2(tc.x, tc.y - 8.0f * s), 30.0f * s, gearCol, gStr, cfg.hud_digit_style);
+            char rpmExact[16];
+            std::snprintf(rpmExact, sizeof(rpmExact), "%d", static_cast<int>(clamp_cfg_f(rpm, 0.0f, 30000.0f) + 0.5f));
+            ImFont* fB = g_ui.font_med_bosch ? g_ui.font_med_bosch : ImGui::GetFont();
+            ImVec2 eSz = fB->CalcTextSizeA(14.0f * s, FLT_MAX, 0.0f, rpmExact);
+            dl->AddText(fB, 14.0f * s, ImVec2(tc.x - eSz.x * 0.5f, tc.y + 13.0f * s),
+                        needShiftFlash ? IM_COL32(255, 110, 90, 255) : col_u32(pal.text), rpmExact);
+            const char* rpmLbl = "RPM";
+            ImVec2 uSz = fB->CalcTextSizeA(9.5f * s, FLT_MAX, 0.0f, rpmLbl);
+            dl->AddText(fB, 9.5f * s, ImVec2(tc.x - uSz.x * 0.5f, tc.y + 28.0f * s), col_u32(pal.textDim), rpmLbl);
+        }
+
+        // 3. Bottom-Left Box: Big Speed Digits + KM/H
+        char spdBuf[16];
+        std::snprintf(spdBuf, sizeof(spdBuf), "%d", static_cast<int>(clamp_cfg_f(spdKmh, 0.0f, 999.0f) + 0.5f));
+        draw_styled_hud_value(dl, ImVec2(wp.x + leftW * 0.43f, wp.y + 198.0f * s), 34.0f * s, col_u32(pal.text), spdBuf, cfg.hud_digit_style);
+        ImFont* fKm = g_ui.font_med_bosch ? g_ui.font_med_bosch : ImGui::GetFont();
+        dl->AddText(fKm, 11.0f * s, ImVec2(wp.x + leftW - 35.0f * s, wp.y + 204.0f * s), col_u32(pal.textDim), "KM/H");
+
+        // 4. Right Column: 3 Tall Pedal Bars (Clutch=Cyan using physical input_clutch, Brake=Red, Throttle=Green)
+        float rawInputClt = clamp_cfg_f(g_tel.input_clutch.load(std::memory_order_relaxed), 0.0f, 1.0f);
+        if (rawInputClt < 0.02f) rawInputClt = 0.0f;
+        float pVals[3] = {
+            rawInputClt,
+            clamp_cfg_f(g_tel.brake.load(std::memory_order_relaxed), 0.0f, 1.0f),
+            clamp_cfg_f(g_tel.throttle.load(std::memory_order_relaxed), 0.0f, 1.0f)
+        };
+        ImU32 pCols[3] = {
+            IM_COL32(30, 168, 238, 245),
+            IM_COL32(235, 52, 52, 245),
+            IM_COL32(42, 200, 92, 245)
+        };
+        const char* pLbls[3] = { L("CLT", "СЦЕП"), L("BRK", "ТОРМ"), L("THR", "ГАЗ") };
+        float pY0 = wp.y + 10.0f * s;
+        float pY1 = wp.y + 198.0f * s;
+        float pW  = 16.0f * s;
+        ImFont* fPed = ImGui::GetFont();
+        for (int p = 0; p < 3; ++p) {
+            float px = wp.x + leftW + (10.0f + p * 26.0f) * s;
+            dl->AddRectFilled(ImVec2(px, pY0), ImVec2(px + pW, pY1), IM_COL32(18, 22, 30, 230), 3.0f * s);
+            dl->AddRect(ImVec2(px, pY0), ImVec2(px + pW, pY1), col_u32(pal.border, 0.7f), 3.0f * s);
+            if (pVals[p] > 0.008f) {
+                dl->AddRectFilled(ImVec2(px + 1.0f, pY1 - (pY1 - pY0) * pVals[p]), ImVec2(px + pW - 1.0f, pY1 - 1.0f), pCols[p], 2.5f * s);
+            }
+            if (p == 1 && hb) {
+                dl->AddRectFilled(ImVec2(px + 2.0f, pY0 + 2.0f), ImVec2(px + pW - 2.0f, pY0 + 6.0f * s), IM_COL32(250, 190, 45, 245), 1.5f);
+            }
+            ImVec2 lblSz = fPed->CalcTextSizeA(9.0f * s, FLT_MAX, 0.0f, pLbls[p]);
+            dl->AddText(fPed, 9.0f * s, ImVec2(px + pW * 0.5f - lblSz.x * 0.5f, wp.y + 204.0f * s), pCols[p], pLbls[p]);
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleVar(3);
+    ImGui::PopStyleColor(2);
+}
+
+// =============================================================================
+// HUD 2: Chassis/Tires/Brake Discs + Per-Wheel Temps + Steering/Fuel/FFB/Status + Advisor
+// =============================================================================
+void draw_hud2_chassis(const ThemePalette& pal) {
+    if (!g_cfg.hud2_enabled) return;
+    PluginConfig cfg = get_cfg_snapshot();
+    float s = clamp_cfg_f(cfg.mini_hud_scale, 0.70f, 1.80f);
+    bool showAdv = cfg.hud2_advisor;
+
+    float hudW = (showAdv ? 420.0f : 290.0f) * s;
+    float hudH = 224.0f * s;
+
+    ImGuiIO& io = ImGui::GetIO();
+    ImGuiCond posCond = g_ui.reset_hud2_pos ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+    g_ui.reset_hud2_pos = false;
+    if (g_cfg.hud2_x < 0.0f || g_cfg.hud2_y < 0.0f) {
+        float h1W = cfg.mini_hud_enabled ? (258.0f * s) : 0.0f;
+        float totalPairW = h1W + hudW + (cfg.mini_hud_enabled ? 10.0f * s : 0.0f);
+        float startX = io.DisplaySize.x * 0.5f - totalPairW * 0.5f + (cfg.mini_hud_enabled ? (h1W + 10.0f * s) : 0.0f);
+        ImGui::SetNextWindowPos(ImVec2(startX, io.DisplaySize.y - hudH - 14.0f), posCond);
+    } else {
+        ImGui::SetNextWindowPos(ImVec2(g_cfg.hud2_x, g_cfg.hud2_y), posCond);
+    }
+    ImGui::SetNextWindowSize(ImVec2(hudW, hudH), ImGuiCond_Always);
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoCollapse;
+    if (!g_ui.menu_open) flags |= ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove;
+
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(pal.bg.x, pal.bg.y, pal.bg.z, 0.86f));
+    ImGui::PushStyleColor(ImGuiCol_Border, pal.border);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f * s);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+
+    if (ImGui::Begin("##HydrogenHudChassis", nullptr, flags)) {
+        ImGui::SetWindowFontScale(s);
+        if (g_ui.menu_open) {
+            ImVec2 wp = ImGui::GetWindowPos();
+            g_cfg.hud2_x = wp.x;
+            g_cfg.hud2_y = wp.y;
+        }
+
+        ImVec2 wp = ImGui::GetWindowPos();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImU32 lineCol = col_u32(pal.border, 0.72f);
+        ImFont* fUI   = ImGui::GetFont();
+        ImFont* fMono = g_ui.font_med_bosch ? g_ui.font_med_bosch : fUI;
+
+        float topPanelH = 142.0f * s;
+        float steerBarH = 20.0f * s;
+        float steerY0   = wp.y + topPanelH;
+        float footY0    = steerY0 + steerBarH;
+        float chassisPaneW = showAdv ? 244.0f * s : hudW;
+
+        // Horizontal dividers matching Mockup 2
+        dl->AddLine(ImVec2(wp.x + 4.0f * s, steerY0), ImVec2(wp.x + hudW - 4.0f * s, steerY0), lineCol, 1.2f);
+        dl->AddLine(ImVec2(wp.x + 4.0f * s, footY0), ImVec2(wp.x + hudW - 4.0f * s, footY0), lineCol, 1.2f);
+        if (showAdv) {
+            dl->AddLine(ImVec2(wp.x + chassisPaneW, wp.y + 4.0f * s), ImVec2(wp.x + chassisPaneW, steerY0 - 4.0f * s), lineCol, 1.2f);
+        }
 
         float tt[4], bt[4];
-        float avgTire = 0.0f, maxBrake = 0.0f;
         for (int i = 0; i < 4; ++i) {
-            tt[i] = g_tel.dbg_tire_temp[i].load(std::memory_order_relaxed);
-            bt[i] = g_tel.dbg_brake_temp[i].load(std::memory_order_relaxed);
-            avgTire += tt[i];
-            if (bt[i] > maxBrake) maxBrake = bt[i];
+            tt[i] = clamp_cfg_f(g_tel.dbg_tire_temp[i].load(std::memory_order_relaxed), -40.0f, 300.0f);
+            bt[i] = clamp_cfg_f(g_tel.dbg_brake_temp[i].load(std::memory_order_relaxed), -40.0f, 1500.0f);
         }
-        avgTire *= 0.25f;
-
         bool absAct   = g_tel.dbg_abs_active.load(std::memory_order_relaxed);
         bool espAct   = g_tel.dbg_esp_active.load(std::memory_order_relaxed);
+        bool tcCut    = g_tel.dbg_tc_cut_active.load(std::memory_order_relaxed);
         bool ffbClip  = g_tel.dbg_ffb_clip.load(std::memory_order_relaxed);
+        bool ffbReady = g_tel.dbg_ffb_ready.load(std::memory_order_relaxed);
         float steerV  = clamp_cfg_f(g_tel.steer.load(std::memory_order_relaxed), -1.0f, 1.0f);
 
-        // 1. Top steering strip + FFB clipping edge glow
-        float topH   = 18.0f * s;
-        float barX0  = wp.x + 12.0f * s;
-        float barX1  = wp.x + hudW - 12.0f * s;
-        float barMid = 0.5f * (barX0 + barX1);
-        float barY   = wp.y + 9.0f * s;
-        float barH   = 3.6f * s;
-        dl->AddRectFilled(ImVec2(barX0, barY - barH * 0.5f), ImVec2(barX1, barY + barH * 0.5f), IM_COL32(28, 32, 42, 230), 2.0f * s);
-        dl->AddLine(ImVec2(barMid, barY - 4.0f * s), ImVec2(barMid, barY + 4.0f * s), col_u32(pal.textDim, 0.75f), 1.0f * s);
-        float dotX = barMid - steerV * ((barX1 - barX0) * 0.5f - 5.0f * s);
-        if (std::fabs(dotX - barMid) > 1.0f) {
-            dl->AddRectFilled(
-                ImVec2(dotX < barMid ? dotX : barMid, barY - barH * 0.5f),
-                ImVec2(dotX < barMid ? barMid : dotX, barY + barH * 0.5f),
-                ffbClip ? IM_COL32(235, 75, 75, 220) : col_u32(pal.accent, 0.85f), 2.0f * s);
-        }
-        dl->AddCircleFilled(ImVec2(dotX, barY), 3.6f * s, ffbClip ? IM_COL32(255, 110, 100, 255) : col_u32(pal.text));
-        if (ffbClip) {
-            dl->AddRectFilled(ImVec2(wp.x + 2.0f * s, wp.y + 4.0f * s), ImVec2(wp.x + 6.0f * s, wp.y + 14.0f * s), IM_COL32(235, 65, 65, 240), 2.0f * s);
-            dl->AddRectFilled(ImVec2(wp.x + hudW - 6.0f * s, wp.y + 4.0f * s), ImVec2(wp.x + hudW - 2.0f * s, wp.y + 14.0f * s), IM_COL32(235, 65, 65, 240), 2.0f * s);
-        }
-
-        dl->AddLine(ImVec2(wp.x + 6.0f * s, wp.y + topH), ImVec2(wp.x + hudW - 6.0f * s, wp.y + topH), lineCol, 1.0f);
-        float bodyH = (fullMode ? 108.0f : 114.0f) * s;
-        float col1X = wp.x + 104.0f * s;
-        float col2X = wp.x + 228.0f * s;
-        dl->AddLine(ImVec2(col1X, wp.y + topH + 4.0f * s), ImVec2(col1X, wp.y + topH + bodyH - 4.0f * s), lineCol, 1.0f);
-        dl->AddLine(ImVec2(col2X, wp.y + topH + 4.0f * s), ImVec2(col2X, wp.y + topH + bodyH - 4.0f * s), lineCol, 1.0f);
-
-        // Column 1: ABS / TC pills + Clutch / Brake / Throttle / Handbrake bars
-        bool tcCut = g_tel.dbg_tc_cut_active.load(std::memory_order_relaxed);
-        bool dsBlk = (GetTickCount64() < g_tel.overrev_protect_until_ms.load(std::memory_order_relaxed));
-        ImVec4 absC = (cfg.abs_level == 0) ? pal.textDim : (absAct ? ImVec4(0.96f, 0.78f, 0.25f, 1.0f) : ImVec4(0.42f, 0.85f, 0.50f, 1.0f));
-        ImVec4 tcC  = (cfg.esp_level == 0) ? pal.textDim
-                    : (tcCut ? ImVec4(0.98f, 0.32f, 0.22f, 1.0f)
-                             : (espAct ? ImVec4(0.96f, 0.58f, 0.24f, 1.0f) : ImVec4(0.42f, 0.85f, 0.50f, 1.0f)));
-        ImGui::SetCursorPos(ImVec2(10.0f * s, 28.0f * s));
-        ImGui::TextColored(absC, cfg.abs_level == 0 ? "ABS OFF" : "ABS %d", cfg.abs_level);
-        ImGui::SetCursorPos(ImVec2(10.0f * s, 50.0f * s));
-        if (cfg.esp_level == 0) ImGui::TextColored(tcC, "TC OFF");
-        else if (tcCut)         ImGui::TextColored(tcC, "TC%d!", cfg.esp_level);
-        else                    ImGui::TextColored(tcC, "TC %d", cfg.esp_level);
-
-        bool hb = g_tel.dbg_handbrake_active.load(std::memory_order_relaxed) || g_tel.parking_brake.load(std::memory_order_relaxed);
-        ImGui::SetCursorPos(ImVec2(10.0f * s, 74.0f * s));
-        ImGui::TextColored(hb ? ImVec4(0.95f, 0.35f, 0.35f, 1.0f) : pal.textDim, "%s", diff_type_name(static_cast<DiffType>(cfg.diff_type)));
-        if (dsBlk) {
-            ImGui::SetCursorPos(ImVec2(10.0f * s, 94.0f * s));
-            ImGui::TextColored(ImVec4(1.0f, 0.28f, 0.25f, 1.0f), "OVR-RV");
-        } else if (g_tel.dbg_slipstream_pct.load(std::memory_order_relaxed) > 0.08f) {
-            ImGui::SetCursorPos(ImVec2(10.0f * s, 94.0f * s));
-            ImGui::TextColored(pal.accent, "DRAFT");
-        }
-
-        float pVals[4] = {
-            g_tel.clutch.load(std::memory_order_relaxed),
-            g_tel.brake.load(std::memory_order_relaxed),
-            g_tel.throttle.load(std::memory_order_relaxed),
-            hb ? 1.0f : 0.0f
-        };
-        ImU32 pCols[4] = {
-            IM_COL32(90, 175, 240, 240),
-            IM_COL32(235, 70, 70, 240),
-            IM_COL32(80, 215, 110, 240),
-            IM_COL32(235, 175, 55, 240)
-        };
-        const char* pLbls[4] = { "C", "B", "T", "H" };
-        float pY0 = wp.y + 26.0f * s;
-        float pY1 = wp.y + 104.0f * s;
-        float pW  = 6.5f * s;
-        for (int p = 0; p < 4; ++p) {
-            float px = wp.x + (60.0f + p * 10.0f) * s;
-            float v  = clamp_cfg_f(pVals[p], 0.0f, 1.0f);
-            dl->AddRectFilled(ImVec2(px, pY0), ImVec2(px + pW, pY1), IM_COL32(24, 27, 36, 220), 2.0f * s);
-            if (v > 0.01f) {
-                dl->AddRectFilled(ImVec2(px, pY1 - (pY1 - pY0) * v), ImVec2(px + pW, pY1), pCols[p], 2.0f * s);
-            }
-            ImGui::SetCursorPos(ImVec2((59.5f + p * 10.0f) * s, 106.0f * s));
-            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(pCols[p]), "%s", pLbls[p]);
-        }
-
-        // Column 2: Tire & Brake temps with thermal progress bars + ambient/wet status
-        ImGui::SetCursorPos(ImVec2(114.0f * s, 26.0f * s));
-        ImGui::TextColored(pal.textDim, "TIRES");
-        ImGui::SetCursorPos(ImVec2(114.0f * s, 42.0f * s));
-        ImU32 ttCol = tire_temp_color(avgTire, cfg.tire_type);
-        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ttCol), "%.0f C", avgTire);
-        float ttPct = clamp_cfg_f((avgTire - 20.0f) / 100.0f, 0.0f, 1.0f);
-        dl->AddRectFilled(ImVec2(wp.x + 114.0f * s, wp.y + 62.0f * s), ImVec2(wp.x + 216.0f * s, wp.y + 66.0f * s), IM_COL32(28, 32, 42, 220), 2.0f * s);
-        dl->AddRectFilled(ImVec2(wp.x + 114.0f * s, wp.y + 62.0f * s), ImVec2(wp.x + (114.0f + 102.0f * ttPct) * s, wp.y + 66.0f * s), ttCol, 2.0f * s);
-
-        ImGui::SetCursorPos(ImVec2(114.0f * s, 74.0f * s));
-        ImGui::TextColored(pal.textDim, "BRAKES");
-        ImGui::SetCursorPos(ImVec2(114.0f * s, 90.0f * s));
-        ImU32 btCol = brake_temp_color(maxBrake, cfg.brake_type);
-        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(btCol), "%.0f C", maxBrake);
-        float maxFade = (cfg.brake_type == 0) ? 430.0f : (cfg.brake_type == 1 ? 560.0f : (cfg.brake_type == 2 ? 700.0f : 850.0f));
-        float btPct = clamp_cfg_f(maxBrake / maxFade, 0.0f, 1.0f);
-        dl->AddRectFilled(ImVec2(wp.x + 114.0f * s, wp.y + 110.0f * s), ImVec2(wp.x + 216.0f * s, wp.y + 114.0f * s), IM_COL32(28, 32, 42, 220), 2.0f * s);
-        dl->AddRectFilled(ImVec2(wp.x + 114.0f * s, wp.y + 110.0f * s), ImVec2(wp.x + (114.0f + 102.0f * btPct) * s, wp.y + 114.0f * s), btCol, 2.0f * s);
-
-        if (g_tel.dbg_weather_wet.load(std::memory_order_relaxed)) {
-            ImGui::SetCursorPos(ImVec2(174.0f * s, 26.0f * s));
-            ImGui::TextColored(ImVec4(0.45f, 0.78f, 1.0f, 1.0f), cfg.weather_mode == 3 ? "ICE" : "WET");
-        }
-
-        // Column 3: Top-down chassis with PNG silhouette, thermal tires, brake rings, drive arrows & G-meter
+        // 1. Top-Left: Top-down Chassis + Rotating PNG Tires + Glowing PNG Brake Rotors + Per-Wheel Temps
         int detDrv = g_tel.detected_drive.load(std::memory_order_relaxed);
         DriveType actDrv = (cfg.drive_override != 0) ? static_cast<DriveType>(cfg.drive_override)
                                                      : (detDrv != 0 ? static_cast<DriveType>(detDrv) : DriveType::RWD);
@@ -369,111 +673,297 @@ void draw_mini_hud(const ThemePalette& pal) {
                      : (actDrv == DriveType::RWD) ? IM_COL32(240, 170, 75, 240)
                                                   : IM_COL32(105, 225, 135, 240);
 
-        float cx = wp.x + 292.0f * s;
-        float fy = wp.y + 46.0f * s;
-        float ry = wp.y + 102.0f * s;
-        float cy = 0.5f * (fy + ry);
-        float axW = 26.0f * s;
+        float cx  = wp.x + chassisPaneW * 0.5f;
+        float fy  = wp.y + 39.0f * s;
+        float ry  = wp.y + 100.0f * s;
+        float cy  = 0.5f * (fy + ry);
+        float axW = 34.0f * s;
 
         if (plugin_assets::g_tex.chassis_top) {
-            ImVec2 c0(cx - 28.0f * s, cy - 45.0f * s);
-            ImVec2 c1(cx + 28.0f * s, cy + 45.0f * s);
-            dl->AddImage((ImTextureID)(intptr_t)plugin_assets::g_tex.chassis_top, c0, c1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(235, 240, 250, 165));
+            ImVec2 c0(cx - 29.0f * s, cy - 46.0f * s);
+            ImVec2 c1(cx + 29.0f * s, cy + 46.0f * s);
+            dl->AddImage((ImTextureID)(intptr_t)plugin_assets::g_tex.chassis_top, c0, c1,
+                         ImVec2(0, 0), ImVec2(1, 1), IM_COL32(225, 232, 244, 155));
         }
 
-        ImVec2 drvSz = ImGui::CalcTextSize(drvTxt);
-        dl->AddText(ImVec2(cx - drvSz.x * 0.5f, wp.y + 21.0f * s), drvCol, drvTxt);
-        dl->AddLine(ImVec2(cx - axW, fy), ImVec2(cx + axW, fy), IM_COL32(145, 155, 175, 180), 1.8f * s);
-        dl->AddLine(ImVec2(cx - axW, ry), ImVec2(cx + axW, ry), IM_COL32(145, 155, 175, 180), 1.8f * s);
+        ImU32 axColFront = (actDrv == DriveType::FWD || actDrv == DriveType::AWD) ? drvCol : IM_COL32(130, 140, 160, 175);
+        ImU32 axColRear  = (actDrv == DriveType::RWD || actDrv == DriveType::AWD) ? drvCol : IM_COL32(130, 140, 160, 175);
+        dl->AddLine(ImVec2(cx - axW, fy), ImVec2(cx + axW, fy), axColFront, 2.0f * s);
+        dl->AddLine(ImVec2(cx - axW, ry), ImVec2(cx + axW, ry), axColRear,  2.0f * s);
+        dl->AddLine(ImVec2(cx, fy), ImVec2(cx, ry), IM_COL32(135, 145, 165, 165), 1.6f * s);
 
+        ImVec2 drvSz = fMono->CalcTextSizeA(16.5f * s, FLT_MAX, 0.0f, drvTxt);
+        dl->AddText(fMono, 16.5f * s, ImVec2(cx - drvSz.x * 0.5f, wp.y + 3.0f * s), drvCol, drvTxt);
+
+        float thrV = g_tel.throttle.load(std::memory_order_relaxed);
         struct WPos { float wx; float wy; };
         WPos wpos[4] = {
-            { cx - axW - 9.0f * s, fy },
-            { cx + axW + 9.0f * s, fy },
-            { cx - axW - 9.0f * s, ry },
-            { cx + axW + 9.0f * s, ry }
+            { cx - axW - 14.0f * s, fy },
+            { cx + axW + 14.0f * s, fy },
+            { cx - axW - 14.0f * s, ry },
+            { cx + axW + 14.0f * s, ry }
         };
 
-        auto draw_tire = [&](int idx, float ang) {
-            float hw = 5.4f * s, hh = 10.0f * s;
+        auto draw_wheel_assembly = [&](int idx, float ang) {
             float bx = wpos[idx].wx, by = wpos[idx].wy;
+            float tw = 9.0f * s, th = 15.5f * s;
             float c = std::cos(ang), sn = std::sin(ang);
             auto rot = [&](float lx, float ly) { return ImVec2(bx + lx * c - ly * sn, by + lx * sn + ly * c); };
-            ImVec2 p[4] = { rot(-hw, -hh), rot(hw, -hh), rot(hw, hh), rot(-hw, hh) };
-            dl->AddQuadFilled(p[0], p[1], p[2], p[3], tire_temp_color(tt[idx], cfg.tire_type));
-            dl->AddQuad(p[0], p[1], p[2], p[3], IM_COL32(12, 14, 18, 240), 1.2f * s);
-            // Brake disc hot indicator on inner edge (rotates with steered wheel!)
-            float innerLX = (idx % 2 == 0) ? 7.2f * s : -7.2f * s;
-            dl->AddLine(rot(innerLX, -5.5f * s), rot(innerLX, 5.5f * s),
-                        brake_temp_color(bt[idx], cfg.brake_type), 2.4f * s);
-            // Drive arrow
-            bool pwr = (actDrv == DriveType::AWD) ||
-                       (actDrv == DriveType::FWD && idx < 2) ||
-                       (actDrv == DriveType::RWD && idx >= 2);
-            if (pwr) {
-                float dir = (idx % 2 == 0) ? 1.0f : -1.0f;
-                dl->AddTriangleFilled(
-                    ImVec2(bx - dir * 9.0f * s, by),
-                    ImVec2(bx - dir * 14.0f * s, by - 3.6f * s),
-                    ImVec2(bx - dir * 14.0f * s, by + 3.6f * s),
-                    (g_tel.throttle.load(std::memory_order_relaxed) > 0.15f) ? IM_COL32(250, 215, 95, 240) : drvCol);
+            ImU32 tCol = tire_temp_color(tt[idx], cfg.tire_type);
+            ImU32 bCol = brake_temp_color(bt[idx], cfg.brake_type);
+
+            if (plugin_assets::g_tex.tire_tread) {
+                draw_hud_image_rotated(dl, (ImTextureID)(intptr_t)plugin_assets::g_tex.tire_tread,
+                                       ImVec2(bx, by), tw, th, ang, tCol);
+            } else {
+                dl->AddQuadFilled(rot(-tw, -th), rot(tw, -th), rot(tw, th), rot(-tw, th), tCol);
             }
+
+            // Ventilated PNG brake disc + caliper tucked on inner axle hub side
+            float innerDir = (idx % 2 == 0) ? 1.0f : -1.0f;
+            ImVec2 discCtr = rot(innerDir * 17.5f * s, 0.0f);
+            if (plugin_assets::g_tex.brake_rotor) {
+                float rw = 8.5f * s;
+                draw_hud_image_rotated(dl, (ImTextureID)(intptr_t)plugin_assets::g_tex.brake_rotor,
+                                       discCtr, rw, rw, (idx % 2 == 0) ? ang : (ang + 3.14159f), bCol);
+            } else {
+                dl->AddCircleFilled(discCtr, 6.0f * s, bCol, 16);
+            }
+
+            // Drive arrows on powered wheels (FWD/RWD/AWD), lighting gold on throttle
+            bool isPwr = (actDrv == DriveType::AWD) ||
+                         (actDrv == DriveType::FWD && idx < 2) ||
+                         (actDrv == DriveType::RWD && idx >= 2);
+            if (isPwr) {
+                ImU32 arCol = (thrV > 0.15f) ? IM_COL32(250, 215, 95, 248) : drvCol;
+                ImVec2 a0 = rot(-innerDir * 11.0f * s, 0.0f);
+                ImVec2 a1 = rot(-innerDir * 18.0f * s, -4.6f * s);
+                ImVec2 a2 = rot(-innerDir * 18.0f * s, +4.6f * s);
+                dl->AddTriangleFilled(a0, a1, a2, arCol);
+                dl->AddTriangle(a0, a1, a2, IM_COL32(10, 12, 16, 220), 1.0f);
+            }
+
+            // Per-wheel temperatures directly UNDER each wheel: Tire C + Brake Disc C
+            char tStr[16], dStr[16];
+            std::snprintf(tStr, sizeof(tStr), "%.0f\xC2\xB0", tt[idx]);
+            std::snprintf(dStr, sizeof(dStr), "%.0f\xC2\xB0", bt[idx]);
+            ImVec2 tSz = fMono->CalcTextSizeA(11.5f * s, FLT_MAX, 0.0f, tStr);
+            ImVec2 dSz = fMono->CalcTextSizeA(10.5f * s, FLT_MAX, 0.0f, dStr);
+            float labelY = by + th + 2.0f * s;
+            float gapW = 4.0f * s;
+            float totW = tSz.x + gapW + dSz.x;
+            float lx0  = bx - totW * 0.5f;
+            if (lx0 < wp.x + 4.0f * s) lx0 = wp.x + 4.0f * s;
+            if (lx0 + totW > wp.x + chassisPaneW - 4.0f * s) lx0 = wp.x + chassisPaneW - 4.0f * s - totW;
+
+            dl->AddText(fMono, 11.5f * s, ImVec2(lx0, labelY), tCol, tStr);
+            dl->AddText(fMono, 10.5f * s, ImVec2(lx0 + tSz.x + gapW, labelY + 0.5f * s), bCol, dStr);
         };
 
         float frontAng = -steerV * 0.42f;
-        draw_tire(0, frontAng);
-        draw_tire(1, frontAng);
-        draw_tire(2, 0.0f);
-        draw_tire(3, 0.0f);
+        draw_wheel_assembly(0, frontAng);
+        draw_wheel_assembly(1, frontAng);
+        draw_wheel_assembly(2, 0.0f);
+        draw_wheel_assembly(3, 0.0f);
 
-        // Center G-meter
-        float gmR = 13.0f * s;
-        float gLat  = clamp_cfg_f(g_tel.dbg_g_lat.load(std::memory_order_relaxed) / 3.80f, -1.2f, 1.2f);
-        float gLong = clamp_cfg_f(g_tel.dbg_g_long.load(std::memory_order_relaxed) / 3.80f, -1.2f, 1.2f);
-        dl->AddCircleFilled(ImVec2(cx, cy), gmR, IM_COL32(15, 18, 24, 215), 20);
-        dl->AddCircle(ImVec2(cx, cy), gmR, col_u32(pal.border), 20, 1.0f * s);
-        dl->AddCircleFilled(ImVec2(cx + gLat * (gmR - 3.0f * s), cy + gLong * (gmR - 3.0f * s)), 3.2f * s, col_u32(pal.accent));
+        const char* brkShort = (cfg.brake_type == 3) ? "PCCB" : (cfg.brake_type == 2 ? "CER" : (cfg.brake_type == 1 ? "SPT" : "IRON"));
+        ImVec2 brkSz = fUI->CalcTextSizeA(9.5f * s, FLT_MAX, 0.0f, brkShort);
+        dl->AddText(fUI, 9.5f * s, ImVec2(cx - brkSz.x * 0.5f, steerY0 - 13.0f * s), col_u32(pal.textDim, 0.85f), brkShort);
 
-        // Optional Full CarHUD bottom strip (Gear + Speed + Nav Speed Limit + Shift Light)
-        if (fullMode) {
-            float footY = wp.y + topH + bodyH;
-            dl->AddLine(ImVec2(wp.x + 6.0f * s, footY), ImVec2(wp.x + hudW - 6.0f * s, footY), lineCol, 1.0f);
+        // 2. Top-Right (optional): G-Meter + Compact Digital Route Advisor
+        if (showAdv) {
+            float ax0 = wp.x + chassisPaneW + 8.0f * s;
+            float aw  = hudW - chassisPaneW - 14.0f * s;
 
-            int32_t gear = g_tel.gear.load(std::memory_order_relaxed);
-            float rpm    = g_tel.rpm.load(std::memory_order_relaxed);
-            float rpmLim = g_tel.car_rpm_limit.load(std::memory_order_relaxed);
-            if (rpmLim < 2000.0f) rpmLim = 7000.0f;
-            float spdKmh = std::fabs(g_tel.speed_mps.load(std::memory_order_relaxed)) * 3.6f;
-            float limKmh = g_tel.nav_speed_limit_mps.load(std::memory_order_relaxed) * 3.6f;
+            float gmR = 20.0f * s;
+            ImVec2 gmC(ax0 + gmR + 2.0f * s, wp.y + 28.0f * s);
+            float gLat  = clamp_cfg_f(g_tel.dbg_g_lat.load(std::memory_order_relaxed) / 3.80f, -1.2f, 1.2f);
+            float gLong = clamp_cfg_f(g_tel.dbg_g_long.load(std::memory_order_relaxed) / 3.80f, -1.2f, 1.2f);
+            float gTot  = std::sqrt(gLat * gLat + gLong * gLong);
+            dl->AddCircleFilled(gmC, gmR, IM_COL32(15, 18, 25, 225), 24);
+            dl->AddCircle(gmC, gmR, col_u32(pal.border), 24, 1.1f * s);
+            dl->AddLine(ImVec2(gmC.x - gmR + 3.0f * s, gmC.y), ImVec2(gmC.x + gmR - 3.0f * s, gmC.y), col_u32(pal.border, 0.45f), 1.0f);
+            dl->AddLine(ImVec2(gmC.x, gmC.y - gmR + 3.0f * s), ImVec2(gmC.x, gmC.y + gmR - 3.0f * s), col_u32(pal.border, 0.45f), 1.0f);
+            dl->AddCircleFilled(ImVec2(gmC.x + clamp_cfg_f(gLat, -1.0f, 1.0f) * (gmR - 4.0f * s),
+                                       gmC.y + clamp_cfg_f(gLong, -1.0f, 1.0f) * (gmR - 4.0f * s)),
+                                3.6f * s, col_u32(pal.accent));
+            char gTxt[16];
+            std::snprintf(gTxt, sizeof(gTxt), "%.2fG", gTot);
+            ImVec2 gSz = fMono->CalcTextSizeA(10.5f * s, FLT_MAX, 0.0f, gTxt);
+            dl->AddText(fMono, 10.5f * s, ImVec2(gmC.x - gSz.x * 0.5f, gmC.y + gmR + 2.0f * s), col_u32(pal.textDim), gTxt);
 
-            char gStr[8];
-            if (gear == 0) std::snprintf(gStr, sizeof(gStr), "N");
-            else if (gear < 0) std::snprintf(gStr, sizeof(gStr), "R%d", -gear);
-            else std::snprintf(gStr, sizeof(gStr), "G%d", gear);
+            float limKmh  = g_tel.nav_speed_limit_mps.load(std::memory_order_relaxed) * 3.6f;
+            float spdKmh  = std::fabs(g_tel.speed_mps.load(std::memory_order_relaxed)) * 3.6f;
+            float crKmh   = g_tel.cruise_mps.load(std::memory_order_relaxed) * 3.6f;
+            bool  blL     = g_tel.blinker_l.load(std::memory_order_relaxed) || g_tel.hazard.load(std::memory_order_relaxed);
+            bool  blR     = g_tel.blinker_r.load(std::memory_order_relaxed) || g_tel.hazard.load(std::memory_order_relaxed);
 
-            ImGui::SetCursorPos(ImVec2(12.0f * s, (topH + bodyH + 5.0f * s)));
-            ImGui::TextColored(pal.accent, "%s", gStr);
-            ImGui::SameLine(52.0f * s);
-            ImGui::TextColored(pal.text, "%.0f km/h", spdKmh);
+            ImVec2 limC(wp.x + hudW - 28.0f * s, wp.y + 24.0f * s);
+            float limR = 16.0f * s;
+            bool overLim = (limKmh > 5.0f && spdKmh > limKmh + 5.0f);
+            dl->AddCircleFilled(limC, limR, overLim ? IM_COL32(60, 18, 22, 235) : IM_COL32(235, 240, 246, 235), 24);
+            dl->AddCircle(limC, limR, IM_COL32(225, 45, 45, 245), 24, 3.0f * s);
+            char limStr[12];
+            if (limKmh > 5.0f) std::snprintf(limStr, sizeof(limStr), "%d", static_cast<int>(clamp_cfg_f(limKmh, 0.0f, 999.0f) + 0.5f));
+            else               std::snprintf(limStr, sizeof(limStr), "--");
+            ImVec2 lSz = fMono->CalcTextSizeA(13.0f * s, FLT_MAX, 0.0f, limStr);
+            dl->AddText(fMono, 13.0f * s, ImVec2(limC.x - lSz.x * 0.5f, limC.y - lSz.y * 0.5f),
+                        overLim ? IM_COL32(255, 110, 100, 255) : IM_COL32(20, 24, 30, 255), limStr);
 
-            if (limKmh > 5.0f) {
-                ImGui::SameLine(146.0f * s);
-                bool overLim = (spdKmh > limKmh + 5.0f);
-                ImGui::TextColored(overLim ? ImVec4(0.95f, 0.35f, 0.35f, 1.0f) : pal.textDim, "LIM %.0f", limKmh);
+            float blX = gmC.x + gmR + 12.0f * s;
+            dl->AddText(fMono, 14.0f * s, ImVec2(blX, wp.y + 10.0f * s), blL ? IM_COL32(75, 230, 95, 255) : col_u32(pal.textDim, 0.35f), "<");
+            dl->AddText(fMono, 14.0f * s, ImVec2(blX + 18.0f * s, wp.y + 10.0f * s), blR ? IM_COL32(75, 230, 95, 255) : col_u32(pal.textDim, 0.35f), ">");
+            if (crKmh > 5.0f) {
+                char crStr[16];
+                std::snprintf(crStr, sizeof(crStr), "CC %.0f", clamp_cfg_f(crKmh, 0.0f, 500.0f));
+                dl->AddText(fMono, 11.0f * s, ImVec2(blX, wp.y + 30.0f * s), col_u32(pal.accent), crStr);
             }
 
-            // RPM Shift-light bar on bottom right
-            float rpmFrac = clamp_cfg_f(rpm / rpmLim, 0.0f, 1.0f);
-            float rX0 = wp.x + 228.0f * s;
-            float rX1 = wp.x + hudW - 12.0f * s;
-            float rY0 = footY + 9.0f * s;
-            float rY1 = footY + 17.0f * s;
-            dl->AddRectFilled(ImVec2(rX0, rY0), ImVec2(rX1, rY1), IM_COL32(24, 28, 36, 230), 3.0f * s);
-            ImU32 rpmCol = (rpmFrac > 0.90f) ? IM_COL32(240, 65, 65, 255)
-                         : (rpmFrac > 0.78f) ? IM_COL32(240, 175, 55, 255)
-                                             : col_u32(pal.accent);
-            dl->AddRectFilled(ImVec2(rX0, rY0), ImVec2(rX0 + (rX1 - rX0) * rpmFrac, rY1), rpmCol, 3.0f * s);
+            float navDistKm = g_tel.nav_dist_m.load(std::memory_order_relaxed) * 0.001f;
+            float navEtaMin = g_tel.nav_eta_s.load(std::memory_order_relaxed) / 60.0f;
+            float maxWear   = std::max(
+                std::max(g_tel.wear_engine.load(std::memory_order_relaxed), g_tel.wear_transmission.load(std::memory_order_relaxed)),
+                std::max(g_tel.wear_chassis.load(std::memory_order_relaxed), g_tel.wear_wheels.load(std::memory_order_relaxed)));
+
+            float advY = wp.y + 68.0f * s;
+            dl->AddLine(ImVec2(ax0, advY), ImVec2(ax0 + aw, advY), col_u32(pal.border, 0.55f), 1.0f);
+            dl->AddText(fUI, 10.5f * s, ImVec2(ax0, advY + 4.0f * s), col_u32(pal.textDim), L("ROUTE ADVISOR", "НАВИГАТОР"));
+
+            char navLine[40];
+            if (navDistKm > 0.2f) {
+                int hrs = static_cast<int>(navEtaMin) / 60;
+                int mins = static_cast<int>(navEtaMin) % 60;
+                if (hrs > 0) std::snprintf(navLine, sizeof(navLine), "%.0f km | %dh %02dm", navDistKm, hrs, mins);
+                else         std::snprintf(navLine, sizeof(navLine), "%.1f km | %d min", navDistKm, mins);
+                dl->AddText(fMono, 12.0f * s, ImVec2(ax0, advY + 20.0f * s), col_u32(pal.text), navLine);
+            } else {
+                dl->AddText(fUI, 11.5f * s, ImVec2(ax0, advY + 20.0f * s), col_u32(pal.textDim), L("No active route", "Маршрут не задан"));
+            }
+
+            uint32_t gMins = g_tel.game_time_mins.load(std::memory_order_relaxed);
+            int hh = static_cast<int>((gMins / 60) % 24);
+            int mm = static_cast<int>(gMins % 60);
+            char stLine[40];
+            if (maxWear > 0.005f) {
+                std::snprintf(stLine, sizeof(stLine), "%02d:%02d | DMG %.0f%%", hh, mm, clamp_cfg_f(maxWear * 100.0f, 0.0f, 100.0f));
+            } else {
+                std::snprintf(stLine, sizeof(stLine), "%02d:%02d | %s", hh, mm, L("DMG 0%", "ЦЕЛАЯ"));
+            }
+            dl->AddText(fMono, 11.5f * s, ImVec2(ax0, advY + 40.0f * s),
+                        (maxWear > 0.05f) ? IM_COL32(245, 165, 55, 255) : col_u32(pal.textDim), stLine);
         }
+
+        // 3. Full-width Steering Position Strip
+        float stPad  = 10.0f * s;
+        float barX0  = wp.x + stPad;
+        float barX1  = wp.x + hudW - stPad;
+        float barMid = 0.5f * (barX0 + barX1);
+        float barY   = steerY0 + steerBarH * 0.5f;
+        float barH   = 5.0f * s;
+        dl->AddRectFilled(ImVec2(barX0, barY - barH * 0.5f), ImVec2(barX1, barY + barH * 0.5f), IM_COL32(22, 26, 35, 230), 2.5f * s);
+        dl->AddLine(ImVec2(barMid, barY - 6.0f * s), ImVec2(barMid, barY + 6.0f * s), col_u32(pal.textDim, 0.85f), 1.2f * s);
+        float dotX = barMid - steerV * ((barX1 - barX0) * 0.5f - 6.0f * s);
+        if (std::fabs(dotX - barMid) > 1.0f) {
+            dl->AddRectFilled(
+                ImVec2(dotX < barMid ? dotX : barMid, barY - barH * 0.5f),
+                ImVec2(dotX < barMid ? barMid : dotX, barY + barH * 0.5f),
+                ffbClip ? IM_COL32(235, 70, 70, 230) : col_u32(pal.accent, 0.88f), 2.5f * s);
+        }
+        dl->AddCircleFilled(ImVec2(dotX, barY), 4.5f * s, ffbClip ? IM_COL32(255, 105, 95, 255) : col_u32(pal.text));
+
+        // 4. Bottom Row (3 cells: Fuel | FFB Scale | Plugin State & Errors)
+        float c1X = wp.x + hudW * 0.30f;
+        float c2X = wp.x + hudW * 0.61f;
+        dl->AddLine(ImVec2(c1X, footY0 + 4.0f * s), ImVec2(c1X, wp.y + hudH - 4.0f * s), lineCol, 1.2f);
+        dl->AddLine(ImVec2(c2X, footY0 + 4.0f * s), ImVec2(c2X, wp.y + hudH - 4.0f * s), lineCol, 1.2f);
+
+        // Cell 4.1: FUEL SCALE
+        float fLiters = clamp_cfg_f(g_tel.fuel_liters.load(std::memory_order_relaxed), 0.0f, 9999.0f);
+        float fCap    = g_tel.fuel_capacity.load(std::memory_order_relaxed);
+        if (fCap < 5.0f) fCap = 70.0f;
+        float fPct    = clamp_cfg_f(fLiters / fCap, 0.0f, 1.0f);
+        float fRngKm  = clamp_cfg_f(g_tel.fuel_range_km.load(std::memory_order_relaxed), 0.0f, 99999.0f);
+        ImU32 fCol    = (fPct < 0.09f) ? IM_COL32(235, 65, 65, 255)
+                      : (fPct < 0.20f) ? IM_COL32(245, 175, 50, 255)
+                                       : IM_COL32(80, 205, 125, 255);
+        dl->AddText(fUI, 10.0f * s, ImVec2(wp.x + 8.0f * s, footY0 + 6.0f * s), col_u32(pal.textDim), L("FUEL", "ТОПЛИВО"));
+        char fStr[20];
+        std::snprintf(fStr, sizeof(fStr), "%.0fL %.0f%%", fLiters, fPct * 100.0f);
+        dl->AddText(fMono, 11.0f * s, ImVec2(wp.x + 8.0f * s, footY0 + 21.0f * s), fCol, fStr);
+        float fBx0 = wp.x + 8.0f * s, fBx1 = c1X - 8.0f * s;
+        dl->AddRectFilled(ImVec2(fBx0, footY0 + 38.0f * s), ImVec2(fBx1, footY0 + 44.0f * s), IM_COL32(24, 28, 38, 225), 2.5f * s);
+        dl->AddRectFilled(ImVec2(fBx0, footY0 + 38.0f * s), ImVec2(fBx0 + (fBx1 - fBx0) * fPct, footY0 + 44.0f * s), fCol, 2.5f * s);
+        if (fRngKm > 1.0f) {
+            char rStr[16];
+            std::snprintf(rStr, sizeof(rStr), "~%.0f km", fRngKm);
+            dl->AddText(fMono, 10.0f * s, ImVec2(wp.x + 8.0f * s, footY0 + 49.0f * s), col_u32(pal.textDim), rStr);
+        }
+
+        // Cell 4.2: FFB SCALE
+        float ffbVal = clamp_cfg_f(g_tel.dbg_ffb_total.load(std::memory_order_relaxed), -1.0f, 1.0f);
+        dl->AddText(fUI, 10.0f * s, ImVec2(c1X + 8.0f * s, footY0 + 6.0f * s), col_u32(pal.textDim), L("FFB FORCE", "ФИДБЕК"));
+        char ffbStr[20];
+        if (ffbClip) std::snprintf(ffbStr, sizeof(ffbStr), "CLIP %.0f%%", std::fabs(ffbVal) * 100.0f);
+        else         std::snprintf(ffbStr, sizeof(ffbStr), "%.0f%%", std::fabs(ffbVal) * 100.0f);
+        dl->AddText(fMono, 11.5f * s, ImVec2(c1X + 8.0f * s, footY0 + 20.0f * s),
+                    ffbClip ? IM_COL32(245, 75, 70, 255) : col_u32(pal.text), ffbStr);
+        float fbX0  = c1X + 8.0f * s, fbX1 = c2X - 8.0f * s;
+        float fbMid = 0.5f * (fbX0 + fbX1);
+        dl->AddRectFilled(ImVec2(fbX0, footY0 + 38.0f * s), ImVec2(fbX1, footY0 + 44.0f * s), IM_COL32(24, 28, 38, 225), 2.5f * s);
+        dl->AddLine(ImVec2(fbMid, footY0 + 36.0f * s), ImVec2(fbMid, footY0 + 46.0f * s), col_u32(pal.textDim, 0.8f), 1.0f);
+        float fbFillEnd = fbMid + ffbVal * (fbX1 - fbX0) * 0.5f;
+        ImU32 fbFillCol = ffbClip ? IM_COL32(240, 65, 65, 245) : (std::fabs(ffbVal) > 0.78f ? IM_COL32(245, 175, 50, 245) : col_u32(pal.accent));
+        dl->AddRectFilled(
+            ImVec2(fbFillEnd < fbMid ? fbFillEnd : fbMid, footY0 + 38.0f * s),
+            ImVec2(fbFillEnd < fbMid ? fbMid : fbFillEnd, footY0 + 44.0f * s),
+            fbFillCol, 2.5f * s);
+        char hwStr[24];
+        bool diOk = g_tel.dbg_di_axis_verified.load(std::memory_order_relaxed);
+        std::snprintf(hwStr, sizeof(hwStr), "DI:%s DMP:%s", diOk ? "OK" : "WAIT",
+                      g_tel.dbg_hw_damper_ok.load(std::memory_order_relaxed) ? "HW" : "SW");
+        dl->AddText(fMono, 9.8f * s, ImVec2(c1X + 8.0f * s, footY0 + 49.0f * s),
+                    diOk ? col_u32(pal.textDim) : IM_COL32(245, 185, 65, 255), hwStr);
+
+        // Cell 4.3: PLUGIN STATUS / ERRORS / WHAT'S HAPPENING
+        dl->AddText(fUI, 10.0f * s, ImVec2(c2X + 8.0f * s, footY0 + 6.0f * s), col_u32(pal.textDim), L("PLUGIN STATUS", "СОСТОЯНИЕ"));
+
+        bool physOk  = (g_tel.dbg_ticks.load(std::memory_order_relaxed) > 0);
+        bool diffOk  = g_tel.dbg_angvel_hook_ok.load(std::memory_order_relaxed);
+        bool dsBlk   = (GetTickCount64() < g_tel.overrev_protect_until_ms.load(std::memory_order_relaxed));
+        bool wet     = g_tel.dbg_weather_wet.load(std::memory_order_relaxed);
+        bool draft   = (g_tel.dbg_slipstream_pct.load(std::memory_order_relaxed) > 0.08f);
+        bool hb      = g_tel.dbg_handbrake_active.load(std::memory_order_relaxed) || g_tel.parking_brake.load(std::memory_order_relaxed);
+        int  kammSt  = g_tel.dbg_kamm_state.load(std::memory_order_relaxed);
+
+        const char* line1 = (!physOk)                      ? L("ERR: NO PHYS", "ОШБ: НЕТ ФИЗ")
+                          : (!ffbReady && cfg.ffb_enabled) ? L("WARN: NO FFB", "ВНИМ: НЕТ ФФБ")
+                          : (!diffOk && cfg.mod_diff_hook) ? L("WARN: DIFF?",  "ВНИМ: ДИФФ?")
+                          :                                  L("ALL SYS OK",   "ВСЁ В НОРМЕ");
+        ImU32 line1Col = (!physOk) ? IM_COL32(240, 75, 70, 255)
+                       : ((!ffbReady && cfg.ffb_enabled) || (!diffOk && cfg.mod_diff_hook)) ? IM_COL32(245, 185, 55, 255)
+                       : IM_COL32(80, 220, 125, 255);
+        dl->AddText(fUI, 10.5f * s, ImVec2(c2X + 8.0f * s, footY0 + 21.0f * s), line1Col, line1);
+
+        const char* evTxt = dsBlk ? "OVR-REV LOCK"
+                          : hb    ? "HANDBRAKE"
+                          : tcCut ? "TC CUT"
+                          : absAct ? "ABS ACTIVE"
+                          : espAct ? "ESP TRIM"
+                          : (kammSt == 4) ? "UNDERSTEER"
+                          : (kammSt == 5 || kammSt == 2) ? "OVERSTEER"
+                          : draft ? "SLIPSTREAM"
+                          : wet   ? (cfg.weather_mode == 3 ? "SURFACE: ICE" : "SURFACE: WET")
+                          :         diff_type_name(static_cast<DiffType>(cfg.diff_type));
+        ImU32 evCol = (dsBlk || absAct || tcCut) ? IM_COL32(250, 195, 55, 255)
+                    : (kammSt == 2 || kammSt == 4 || kammSt == 5) ? IM_COL32(245, 145, 65, 255)
+                    : col_u32(pal.text);
+        dl->AddText(fMono, 10.2f * s, ImVec2(c2X + 8.0f * s, footY0 + 36.0f * s), evCol, evTxt);
+
+        char mInfo[28];
+        std::snprintf(mInfo, sizeof(mInfo), "%s | %s",
+                      tire_type_name_en(static_cast<TireType>(cfg.tire_type)),
+                      wet ? "WET" : "DRY");
+        dl->AddText(fUI, 9.6f * s, ImVec2(c2X + 8.0f * s, footY0 + 50.0f * s), col_u32(pal.textDim), mInfo);
     }
     ImGui::End();
     ImGui::PopStyleVar(3);
@@ -1326,19 +1816,37 @@ void draw_page_settings(const ThemePalette& pal) {
     }
 
     ImGui::Separator();
-    ImGui::Checkbox(L("Mini-HUD Telemetry", "Показывать Mini-HUD"), &g_cfg.mini_hud_enabled);
+    ImGui::Checkbox(L("HUD 1: Cluster & Pedals", "HUD 1: Приборы и педали"), &g_cfg.mini_hud_enabled);
     ImGui::SameLine();
-    if (pill_button(g_cfg.mini_hud_mode == 1 ? L("Mode: Full HUD", "Вид: Полный HUD") : L("Mode: Compact", "Вид: Компакт"),
-                    true, ImVec2(150, 22), pal)) {
-        g_cfg.mini_hud_mode = (g_cfg.mini_hud_mode == 1) ? 0 : 1;
-    }
+    ImGui::Checkbox(L("HUD 2: Chassis, FFB & Status", "HUD 2: Шасси, ФФБ и статус"), &g_cfg.hud2_enabled);
     ImGui::SameLine();
-    if (pill_button(L("Reset Position", "Сброс позиции"), false, ImVec2(115, 22), pal)) {
+    if (pill_button(L("Reset HUD Pos", "Сброс позиций"), false, ImVec2(125, 22), pal)) {
         g_cfg.mini_hud_x = -1.0f;
         g_cfg.mini_hud_y = -1.0f;
+        g_cfg.hud2_x = -1.0f;
+        g_cfg.hud2_y = -1.0f;
         g_ui.reset_hud_pos = true;
+        g_ui.reset_hud2_pos = true;
     }
-    ImGui::SliderFloat(L("Mini-HUD Scale", "Масштаб Mini-HUD"), &g_cfg.mini_hud_scale, 0.70f, 1.80f, "%.2fx");
+    ImGui::Checkbox(L("Show Route Advisor & G-Meter in HUD 2", "Мини-адвизор и G-метр в HUD 2"), &g_cfg.hud2_advisor);
+
+    ImGui::TextUnformatted(L("Digit Style:", "Стиль цифр:"));
+    const char* dsNames[3] = { "Modern", "7-Seg", "Bosch" };
+    for (int i = 0; i < 3; ++i) {
+        ImGui::SameLine();
+        char b[32]; std::snprintf(b, sizeof(b), "%s##ds%d", dsNames[i], i);
+        if (pill_button(b, g_cfg.hud_digit_style == i, ImVec2(88, 22), pal)) g_cfg.hud_digit_style = i;
+    }
+
+    ImGui::TextUnformatted(L("Tachometer:", "Тахометр:"));
+    const char* tmNamesEN[3] = { "Analog", "Digital", "Bosch RPM" };
+    const char* tmNamesRU[3] = { "Аналог", "Цифра", "Bosch RPM" };
+    for (int i = 0; i < 3; ++i) {
+        ImGui::SameLine();
+        char b[32]; std::snprintf(b, sizeof(b), "%s##tm%d", L(tmNamesEN[i], tmNamesRU[i]), i);
+        if (pill_button(b, g_cfg.hud_tach_mode == i, ImVec2(96, 22), pal)) g_cfg.hud_tach_mode = i;
+    }
+    ImGui::SliderFloat(L("HUD Scale", "Масштаб HUD"), &g_cfg.mini_hud_scale, 0.70f, 1.80f, "%.2fx");
 
     ImGui::Checkbox(L("Speed Motion Blur (Alt+F9)", "Размытие скорости (Alt+F9)"), &g_cfg.blur_enabled);
     if (g_cfg.blur_enabled) {
@@ -1681,6 +2189,7 @@ void draw_hud_and_menu(bool paused, float kmh, float displayW, float displayH, d
 
     if (!paused) {
         draw_mini_hud(pal);
+        draw_hud2_chassis(pal);
         draw_update_toast(pal, displayW, uptimeSec);
     }
 

@@ -65,8 +65,10 @@ bool load_all_textures(ID3D11Device* dev) {
         { &g_tex.tiles[5],    asset_icon_system_png,        asset_icon_system_png_len },
         { &g_tex.tiles[6],    asset_icon_settings_png,      asset_icon_settings_png_len },
         { &g_tex.tiles[7],    asset_icon_updater_png,       asset_icon_updater_png_len },
-        { &g_tex.tiles[8],    asset_icon_activities_png,    asset_icon_activities_png_len },
-        { &g_tex.chassis_top, asset_scheme_chassis_top_png, asset_scheme_chassis_top_png_len },
+        { &g_tex.tiles[8],    asset_icon_activities_png,     asset_icon_activities_png_len },
+        { &g_tex.chassis_top, asset_scheme_chassis_top_png,  asset_scheme_chassis_top_png_len },
+        { &g_tex.tire_tread,  asset_scheme_tire_tread_png,   asset_scheme_tire_tread_png_len },
+        { &g_tex.brake_rotor, asset_scheme_brake_rotor_png,  asset_scheme_brake_rotor_png_len },
     };
 
     int okCnt = 0;
@@ -77,7 +79,7 @@ bool load_all_textures(ID3D11Device* dev) {
     g_tex.loaded = (okCnt > 0);
 
     char lbuf[128];
-    std::snprintf(lbuf, sizeof(lbuf), "[UI_ASSETS] Embedded PNG textures loaded: %d / 10", okCnt);
+    std::snprintf(lbuf, sizeof(lbuf), "[UI_ASSETS] Embedded PNG textures loaded: %d / 12", okCnt);
     log_file_line(lbuf, true);
     return g_tex.loaded;
 }
@@ -87,6 +89,8 @@ void release_all_textures() {
         if (g_tex.tiles[i]) { g_tex.tiles[i]->Release(); g_tex.tiles[i] = nullptr; }
     }
     if (g_tex.chassis_top) { g_tex.chassis_top->Release(); g_tex.chassis_top = nullptr; }
+    if (g_tex.tire_tread)  { g_tex.tire_tread->Release();  g_tex.tire_tread = nullptr; }
+    if (g_tex.brake_rotor) { g_tex.brake_rotor->Release(); g_tex.brake_rotor = nullptr; }
     g_tex.loaded = false;
 }
 

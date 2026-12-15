@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="ETS2_Car_Enhance_Cover_16x9_Fel1neee.jpg" alt="ETS2 Car Enhance v3.2.0 Cover" width="100%"/>
+<img src="ETS2_Car_Enhance_Cover_16x9_Fel1neee.jpg" alt="ETS2 Car Enhance v3.3.0 Cover" width="100%"/>
 
-# 🏎️ ETS2 Car Enhance `v3.2.0`
+# 🏎️ ETS2 Car Enhance `v3.3.0`
 
 **Native C++17 / DirectX 11 plugin transforming Euro Truck Simulator 2 passenger-car mods into a raw sim-grade driving simulator with Pure 500 Hz DirectInput8 FFB.**  
 **Нативный C++17 / DirectX 11 плагин, превращающий физику легковых модов в Euro Truck Simulator 2 в честный автосимулятор с чистым 500 Hz DirectInput8 FFB.**
@@ -37,7 +37,7 @@
 flowchart LR
     SCS["ETS2 SDK Telemetry<br/>(speed, G, RPM, wipers, substances)"] --> Engine
     Hooks["MinHook Memory Hooks<br/>hkTruckStep (+0x5c8 / +0x1490 / +0x520)<br/>hkVehicleStep (actor forces & 0x5F0)"] --> Engine
-    subgraph Engine["Car Enhance v3.2.0 Real-Time Solver"]
+    subgraph Engine["Car Enhance v3.3.0 Real-Time Solver"]
         Phys["Aero & Slipstream • Tire & Brake Thermals<br/>Per-Wheel Brakes & ABS • Kamm Circle<br/>Open/LSD/Welded Diff • TC/ESP • Coilovers"]
         FFB["Pure DirectInput8 500 Hz Mixer<br/>SAT + Understeer Drop + Countersteer<br/>FL/FR Kerbs + Surface Pull + HW Damper"]
         UI["DX11 Overlay + Speed Motion Blur<br/>Hydrogen Menu • Mini-HUD • Wiki Spec Lookup"]
@@ -51,17 +51,41 @@ flowchart LR
 <a id="-english-documentation"></a>
 ## 🇬🇧 English Documentation
 
-### ✨ What's New in `v3.2.0`
+> [!WARNING]
+> **Recommended Car Mods (`DN Modding`) — Honest Note on Badly Configured Mods:**  
+> Real sim-grade FFB reflects what the underlying mod's chassis, suspension, and tire `.sii` files feed into the physics engine. **Unfortunately, we cannot magically resurrect poorly tuned third-party mods** with broken geometry, extreme caster, sky-high CoG, or absurd tire grip — on badly configured mods high-speed wheel oscillation comes directly from the mod's chassis instability.  
+> For **clean, responsive, zero-oscillation FFB**, use well-built cars by **DN Modding** *(all tested OK in this generation of mods — `Lamborghini Huracan LP 580-2 2017 V2.9` up to `250 km/h` and `Mercedes-Benz W167 GLE-Class V2.4` up to `216 km/h` verified `0%` straight-line oscillation live at `400 Hz`)*:
+> - **Lamborghini Huracan LP 580-2 2017 V2.9 1.62** *(DN Modding, Nimit, Slav Jerry, Mert İrşi)* — **Benchmark FFB feel, 0% oscillation**
+> - **Mercedes-Benz W167 GLE-Class V2.4 1.62** *(DN Modding, Nimit)* — **AWD SUV verified stable, 0% oscillation**
+> - **Audi RS6 Avant C8 2020 V2.2 1.62** *(DN Modding, Nimit, Slav Jerry, Leafeongold)*
+> - **BMW M5 G90 2025 V1.6 1.62** *(DN Modding, Nimit, Slav Jerry)*
+> - **BMW M8 F92 V2.0 1.62** *(DN Modding, Nimit, Slav Jerry)*
+> - **Chevrolet Corvette C8 V1.5 1.62** *(DN Modding, Nimit, Slav Jerry)*
+> - **Dodge Challenger SRT Hellcat Widebody 2018 V3.0 1.62** *(DN Modding, Nimit, NiamhFox, Slav Jerry, Deidra)*
+> - **Lamborghini Countach LPI 800-4 2022 V2.3 1.62** *(DN Modding, Nimit, Slav Jerry)*
+> - **Lexus LS 500 F-Sport 2018 V2.3 1.62** *(DN Modding, Nimit)*
 
-- **🎡 Wheel Oscillation Eliminated — Clean 500 Hz FFB on Any Car Mod:**
-  - **Zero steering pendulum / snapback oscillation:** Removed discontinuous `returnAssist` / `centerOscBoost` crutches and lagged velocity fallbacks; steering velocity is sampled at true `1 kHz` (including split setups where axis and FFB motor live on separate DI devices), sub-millisecond velocity spikes in multi-packet DI8 batches are eliminated, and the `>11 Hz` impact filter strips chassis body-roll buzz out of turn-in. Steering now stays rock-solid even on quirky third-party car mods that previously oscillated on slight inputs.
-  - **Speed-progressive rack weight + physical understeer drop + true caster return:** Steering rack tension and hardware damper naturally firm up with speed (`30 → 150 → 300+ km/h` — solid planted feel on highways, no dead center float). When front tires wash out or lock up, pneumatic trail physically collapses so the wheel **goes lighter** instead of staying artificially stiff. Moving off from lock returns smoothly toward center via true caster rather than pulling further into the turn.
-  - **Clean rack out of the box:** Canned `Scrub` and `Engine Resonance` defaults are set to `0%`.
-- **🛑 Clean Native Brake Cutoff (`+0x5c8` instead of `+0x730`):** Previously zeroing `effective_brake` blinded ETS2's clutch and `Automatic` gearbox logic — below `45 km/h` in `1st` / `Reverse` gear the transmission actively pushed `~0.35 G` forward against our brakes. Now the plugin scales only `wheel_max_brake_torque` (`+0x5c8`) during ETS2's physics step while leaving the pedal signal intact for gearbox/clutch disengagement. Full `~0.96 G` braking is preserved all the way to a stop, and **ABS** active floor drops from `6.0` to `2.5 km/h`.
-- **⚙️ `Open Diff` Default Everywhere:** Removed forced `LSD` defaults from `Sport` & `Supercar` class presets — every new car now starts on an honest `Open` differential unless switched or saved to a profile.
-- **🧭 Smart `Auto` Drivetrain Correction:** If a `.scs` mod has the wrong native axle layout (e.g. `RWD` on an AWD supercar) and the built-in 63-car registry or Wikipedia knows the real layout, `Auto` mode now actively overrides ETS2 powered axles (`vdata + 0x520`).
-- **🚛 Trailer Braking Safety (`has_trailer`):** Automatically restores native ETS2 braking while hauling a trailer so trailer axles stay balanced.
-- **🏁 Tire, Aero & Electronics Rebalance:** Updated tire grip (`Slick 1.24`, `Semi-Slick 1.04`, `Street 0.84`), calibrated Supercar downforce ceiling to an honest `0.28 G` (`>90 km/h`), sharpened TC throttle cut, and updated recommended ETS2 sliders (`Truck Stability / Suspension Stiffness 75–100%`, `Steering Sensitivity 100%`).
+### ✨ What's New in `v3.3.0`
+
+- **🎡 True High-Res ~400–500 Hz DI8 Worker + Zero-Lag FFB Overhaul:**
+  - **Independent High-Resolution FFB Thread (`ffb_worker_thread`):** Uses `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` (`1.5 ms` timer + `1.65 ms` QPC gate) so DirectInput8 motor updates hold a steady `~400–500 Hz` cadence regardless of game render FPS or UI load.
+  - **2nd-Order `28 Hz` α-β Steering Velocity Observer:** Replaces noisy single-sample differentiation and multi-packet DI8 batch spikes with smooth, low-latency wheel velocity estimation for crisp gyro damping.
+  - **Zero-Lag Rack SAT + `0.22 m` Tire Relaxation Length:** Instantaneous centripetal corner load (`vLong * wy / g`), direct DI wheel velocity phase lead (`ffbDeltaTrack`), and `0.22 m` tire carcass relaxation eliminate steering mushiness on straightaways and give sharp, immediate front-end bite with natural speed-progressive rack tension (`30 → 200+ km/h`).
+  - **Clean Hardware Damper & Linear Gyro:** Uses native DirectInput Hardware Damper (`hwDamperActive`) without stacking redundant synthetic damper spikes, paired with bounded linear gyro (`±0.18`).
+  - **Telemetry-Synced `15.9 Hz` 2nd-Order Curb & Bump High-Pass Filter:** Separates sharp kerbs, expansion joints, and landing shocks from slow body roll without ringing.
+- **📊 Dual-HUD Motorsport Overlay v2 (`HUD 1` + `HUD 2`) & Embedded PNG Assets:**
+  - **HUD 1 (Cluster):** Redesigned compact motorsport cluster featuring **`Analog`**, **`Digital`**, and **`Bosch Exact RPM`** radial LED ring tachometers, 3 digit styles (`Modern`, vector **`7-Seg`**, `Bosch`), `ABS/TC` lamps, and tall vertical **`Clutch / Brake / Throttle`** bars.
+  - **HUD 2 (Chassis, Tires, Advisor & FFB):** Embedded PNG top-down chassis with per-corner live **`FL / FR / RL / RR`** tire & brake disc temperatures, driven-axle arrows, steering bar + `CLIP!`, optional digital **Route Advisor & G-Meter**, **Fuel**, **`FFB FORCE`**, and live plugin status (`PLUGIN ON` / `BYPASS` / `TMP SAFE` / `WARN: NO FFB`).
+- **🛡️ Sub-Object Wheel Speed Verification & Safe Memory Guards:** Runtime pointer-range validation (`VirtualQuery`) around game struct hooks plus continuous verification of `sub+0x150 -> +0x168` 4-wheel angular velocities for differential & ABS accuracy.
+
+<details>
+<summary><b>📜 Previous Highlights from v3.2.0</b></summary>
+
+- **🛑 Clean Native Brake Cutoff (`+0x5c8` instead of `+0x730`):** Scales only `wheel_max_brake_torque` during ETS2's step while keeping pedal visibility intact for gearbox/clutch disengagement (`~0.96 G` braking cleanly to `0 km/h`, ABS active down to `2.5 km/h`).
+- **⚙️ `Open Diff` Default Everywhere & Smart `Auto` Drivetrain Correction:** Honest `Open` differential default across all presets and automatic ETS2 axle layout correction (`vdata + 0x520`) via Car DB / Wikipedia.
+- **🚛 Trailer Braking Safety (`has_trailer`) & Tire/Aero Rebalance:** Native brake fallback with attached trailers, `Slick 1.24 / Semi-Slick 1.04 / Street 0.84` compounds, Supercar downforce `0.28 G`.
+
+</details>
 
 ---
 
@@ -91,7 +115,7 @@ Toggle the overlay anytime with **`Insert`**, **`Alt + F6`**, or your bound **Wh
 | Control | Function & Behavior |
 |---|---|
 | **`<` Back** | Returns from any sub-page back to the `3×3` Hydrogen Hub. |
-| **Title `ETS2 CAR ENHANCE v3.2.0`** | Shows active plugin build. |
+| **Title `ETS2 CAR ENHANCE v3.3.0`** | Shows active plugin build. |
 | **`EN` / `RU`** | Instantly switches the entire UI & tooltips between English and Russian without restarting ETS2. |
 | **`×` Close** | Closes the menu, releases cursor capture, and auto-saves `ets2_car_enhance.ini`. |
 | **Active Car Strip** | Displays current mod name, auto-detected class (`Civilian / Sport / Supercar / Truck`), active drivetrain (`FWD / RWD / AWD`), and profile state (`Profile: Default` vs `Profile: ON`). |
@@ -251,7 +275,7 @@ Pure **DirectInput8 500 Hz** mixer (native ETS2 FFB is muted on passenger cars).
 #### 🛠️ 7. Settings, Overlays & Diagnostics (EN)
 
 - **Language & 4 Themes:** `English / Русский` + `Hydrogen Dark`, `Carbon Slate`, `Cobalt Steel`, `Ember Dark`.
-- **Mini-HUD Controls:** Toggle HUD, switch `Full HUD` *(with Gear, Speed, Nav `LIM`, `RPM Shift-Light`)* vs `Compact`, `Reset Position` (drag while menu open), `Mini-HUD Scale (0.70x–1.80x)`.
+- **Dual-HUD Controls (`HUD 1` + `HUD 2`):** Independently toggle **HUD 1 (Cluster)** and **HUD 2 (Chassis, FFB & Status)**, switch **Digit Style** (`Modern` / `7-Seg` / `Bosch`), switch **Tachometer Mode** (`Analog` / `Digital` / `Bosch RPM`), toggle **Route Advisor & G-Meter**, `Reset Position` (drag while menu open), `HUD Scale (0.70x–1.80x)`.
 - **Speed Motion Blur (`Alt+F9`):** Toggle DX11 peripheral radial blur + `Blur Start (30–180 km/h)`, `Strength (0.005–0.080)`, `Quality (4–16 samples)`.
 - **Auto-apply Class Presets:** Auto-tunes newly loaded cars without a saved profile.
 - **Bind Wheel Button:** Bind buttons `1–128` on any driving device (safe even with an H-shifter gear held in!).
@@ -276,7 +300,7 @@ Reserved hub slot (`COMING SOON`) for upcoming built-in challenges & events.
 
 ### ⚙️ Recommended In-Game ETS2 Sliders (EN)
 
-Set inside ETS2 Options so chassis & braking match `v3.2.0` calibration:
+Set inside ETS2 Options so chassis & braking match `v3.3.0` calibration:
 - **Braking Intensity:** `50%`
 - **Truck Stability:** `75–100%` *(use `90–100%` on light/narrow mods to eliminate native ETS2 straight-line sway)*
 - **Trailer Stability:** `50–75%`
@@ -289,7 +313,7 @@ Set inside ETS2 Options so chassis & braking match `v3.2.0` calibration:
 
 ### 🚀 Installation, Hotkeys & Building (EN)
 
-1. Download **`ETS2_Car_Enhance_v3.2.0_by_Fel1neee.zip`** (or `ets2_car_enhance.dll` + `ets2_car_enhance.ini`) from the **[Latest GitHub Release](https://github.com/Fel1neee/ets2-car-enhance/releases/latest)** and extract into `<ETS2_DIR>\bin\win_x64\plugins\`.
+1. Download **`ETS2_Car_Enhance_v3.3.0_by_Fel1neee.zip`** (or `ets2_car_enhance.dll` + `ets2_car_enhance.ini`) from the **[Latest GitHub Release](https://github.com/Fel1neee/ets2-car-enhance/releases/latest)** and extract into `<ETS2_DIR>\bin\win_x64\plugins\`.
 2. *(Optional Reference Car)* Drop `Porsche_Cayman_GT4_Fel1neee.scs` from v3.0.0 release assets into `<Documents>\Euro Truck Simulator 2\mod\`. *(Early mega-test chassis — expect visual/mod quirks.)*
 3. Launch ETS2 in **64-bit DirectX 11**. Recommended camera companion: **MotionCab**.
 - **Hotkeys:** **`Insert` / `Alt+F6` / Wheel Button** (Menu & auto-save) • **`Alt+F9`** (Motion Blur) • **`Alt+F10`** (Reload INI & car profile)
@@ -300,17 +324,41 @@ Set inside ETS2 Options so chassis & braking match `v3.2.0` calibration:
 <a id="-русская-документация"></a>
 ## 🇷🇺 Русская документация
 
-### ✨ Что нового в `v3.2.0`
+> [!WARNING]
+> **Рекомендуемые моды от `DN Modding` — честно про качество модов:**  
+> Реалистичная отдача руля напрямую опирается на то, что заложено в шасси, подвеске и шинах самого мода (`.sii`). **Извиняемся, но реанимировать откровенно кривые / плохо настроенные моды плагин не в силах** — если у тачки в файлах сломан кастер, задрана высота ЦТ, короткие отбойники или неадекватный зацеп осей, руль на скорости 200+ км/ч будет болтать из-за самой кривой геометрии мода, и никакой софт-фильтр это без потери ощущений не спасёт.  
+> Для **чистого, плотного и стабильного фидбека без осцилляции** нужны качественные моды от **DN Modding** *(на них на текущем FFB `400 Hz` всё работает отлично; в частности, `Lamborghini Huracan LP 580-2 2017 V2.9` до `250 км/ч` и `Mercedes-Benz W167 GLE-Class V2.4` до `216 км/ч` прошли прямые замеры по логу с `0%` осцилляции)*:
+> - **Lamborghini Huracan LP 580-2 2017 V2.9 1.62** *(DN Modding, Nimit, Slav Jerry, Mert İrşi)* — **эталонный FFB, 0% осцилляции**
+> - **Mercedes-Benz W167 GLE-Class V2.4 1.62** *(DN Modding, Nimit)* — **полный привод (AWD), 0% осцилляции на прямой**
+> - **Audi RS6 Avant C8 2020 V2.2 1.62** *(DN Modding, Nimit, Slav Jerry, Leafeongold)*
+> - **BMW M5 G90 2025 V1.6 1.62** *(DN Modding, Nimit, Slav Jerry)*
+> - **BMW M8 F92 V2.0 1.62** *(DN Modding, Nimit, Slav Jerry)*
+> - **Chevrolet Corvette C8 V1.5 1.62** *(DN Modding, Nimit, Slav Jerry)*
+> - **Dodge Challenger SRT Hellcat Widebody 2018 V3.0 1.62** *(DN Modding, Nimit, NiamhFox, Slav Jerry, Deidra)*
+> - **Lamborghini Countach LPI 800-4 2022 V2.3 1.62** *(DN Modding, Nimit, Slav Jerry)*
+> - **Lexus LS 500 F-Sport 2018 V2.3 1.62** *(DN Modding, Nimit)*
 
-- **🎡 Побеждена осцилляция руля — идеальный FFB на любых тачках (500 Hz DirectInput8):**
-  - **Ноль паразитной раскачки («маятника»):** убраны рваные возвратные костыли и лагающие фоллбэки, ось руля читается на реальных `1 kHz` (включая связки, где ось и мотор на разных DI-устройствах), убраны суб-миллисекундные пики скорости в батчах DI8, а крен кузова больше не вызывает дрожь на входе в поворот (`>11 Hz` фильтр только для реальных кочек/стыков). Руль идёт ровно и собрано даже на «кривых» сторонних модах, где раньше колбасило при малейшем повороте.
-  - **«Каменный» руль на скорости + провал при сносе:** с ростом скорости (`30 → 150 → 300+ км/ч`) рейка и демпфер естественно наливаются плотным усилием, а при потере зацепа передка / блокировке шин усилие **физически разгружается** — снос чувствуешь руками сразу, а при начале движения из вывернутого положения руль возвращается в центр по честному кастеру, а не тянет сам в сторону поворота.
-  - **Чистая рейка из коробки:** фоновые вибро-эффекты `Scrub` и `Engine Resonance` по умолчанию сброшены в `0%`.
-- **🛑 Честный срез родных тормозов без конфликта с КПП (`+0x5c8` вместо `+0x730`):** раньше обнуление педали тормоза для движка ослепляло коробку и сцепление ETS2 — на скорости `< 45 км/ч` в 1-й/задней передаче автомат тянул машину вперёд на `~0.35 G` прямо против тормозов. Теперь плагин обнуляет только максимальный тормозной момент на колёсах (`wheel_max_brake_torque`), оставляя педаль видимой для КПП — полные `~0.96 G` торможения сохраняются вплоть до остановки, а порог **ABS** опущен с `6.0` до `2.5 км/ч`.
-- **⚙️ Открытый дифференциал (`Open`) по умолчанию везде:** убран навязанный `LSD` с пресетов `Sport` и `Supercar` — теперь на любой новой машине изначально стоит честный открытый дифф.
-- **🧭 Исправление привода в режиме `Auto`:** если в `.scs`-моде автор перепутал ведущую ось (например, указал `RWD` у полноприводного гиперкара), а встроенная база или Wikipedia определила реальный привод — режим `Auto` теперь сам переключает ведущие оси ETS2.
-- **🚛 Безопасность с прицепом:** при подключённом прицепе (`has_trailer`) торможение автоматически возвращается под контроль ETS2 для корректного торможения осей прицепа.
-- **🏁 Ребаланс шин, прижима и электроники:** `Слик 1.24`, `Полуслик 1.04`, `Дорожная 0.84`; потолок прижима суперкара приведён к реальным `0.28 G` (старт `90 км/ч`); усилены пороги отсечки тяги `TC/ESP`.
+### ✨ Что нового в `v3.3.0`
+
+- **🎡 Большой реворк FFB — честный ~400–500 Hz поток и нулевой фазовый лаг:**
+  - **Независимый высокоточный поток DirectInput8 (`ffb_worker_thread`):** работает на `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` (`1.5 мс` таймер + `1.65 мс` QPC-гейт), удерживая стабильные `~400–500 Hz` на руле независимо от FPS самой игры и оверлея.
+  - **Наблюдатель скорости руля 2-го порядка (`28 Hz α-β`):** заменил шумное дифференцирование по двум тикам и вычистил импульсные всплески батчей DI8 — гироскопическое демпфирование работает гладко и без ступенек.
+  - **Мгновенный SAT на рейке + длина релаксации шины (`0.22 м`):** убран фазовый лаг фильтрации продольной/центробежной загрузки (`vLong * wy / g`), добавлено прямое фазовое упреждение по скорости DI-оси и честная релаксация корда шины `0.22 м`. Пропала «ватность» около нуля, руль чётко наливается тяжестью с набором скорости (`30 → 200+ км/ч`) и моментально передаёт загрузку передка.
+  - **Аппаратный демпфер без наслоения и линейное гиро:** при активном нативном Hardware Damper на руле отключается дублирующий программный демпфер, а линейный гиро-момент ограничен в пределах `±0.18`.
+  - **Синхронизированный с телеметрией 2-го порядка `15.9 Hz` HPF-фильтр кочек и поребриков:** чётко выделяет стыки, ямы, поребрики и приземление колёс без звона и без реакции на плавный крен кузова.
+- **📊 Двойной Motorsport HUD v2 (`HUD 1` + `HUD 2`) и векторная графика:**
+  - **HUD 1 (Приборная панель):** обновлённая приборка с 3 режимами тахометра (**`Аналог`**, **`Цифра`**, **`Bosch Exact RPM`** с радиальной LED-шкалой), 3 стилями цифр (`Modern`, векторный **`7-Seg`**, `Bosch`), лампами `ABS/TC` и вертикальными барами педалей **`Сцепление / Тормоз / Газ`**.
+  - **HUD 2 (Шасси, шины, адвизор и статус FFB):** встроенная PNG-схема авто с живой температурой **каждого из 4 колёс и тормозных дисков (`FL / FR / RL / RR`)**, стрелками ведущих осей, полосой угла руля с `CLIP!`, опциональным цифровым **мини-адвизором + G-метром**, индикаторами **Топлива**, текущей силы **`FFB FORCE`** и статуса плагина (`PLUGIN ON` / `BYPASS` / `TMP SAFE` / `WARN: NO FFB`).
+- **🛡️ Верификация скоростей колёс (`sub+0x150 -> +0x168`) и защита памяти (`VirtualQuery`):** постоянная сверка угловых скоростей 4 колёс и безопасная проверка диапазонов указателей вокруг хуков движка игры.
+
+<details>
+<summary><b>📜 Что было в предыдущей версии v3.2.0</b></summary>
+
+- **🛑 Честный срез родных тормозов (`+0x5c8` вместо `+0x730`):** обнуление `wheel_max_brake_torque` с сохранением педали для АКПП/сцепления (`~0.96 G` до остановки, ABS от `2.5 км/ч`).
+- **⚙️ Открытый дифф (`Open`) по умолчанию + умный `Auto`-привод:** честный открытый дифф на старте + автоматическое исправление ведущих осей (`vdata + 0x520`) по базе/Wiki.
+- **🚛 Безопасность с прицепом (`has_trailer`) и ребаланс шин/аэродинамики.**
+
+</details>
 
 ---
 
@@ -340,7 +388,7 @@ Set inside ETS2 Options so chassis & braking match `v3.2.0` calibration:
 | Элемент | Описание и поведение |
 |---|---|
 | **Кнопка `<` (Назад)** | Возвращает из любого подменю в главный хаб `3×3`. |
-| **Заголовок `ETS2 CAR ENHANCE v3.2.0`** | Показывает активную сборку плагина. |
+| **Заголовок `ETS2 CAR ENHANCE v3.3.0`** | Показывает активную сборку плагина. |
 | **`RU` / `EN`** | Мгновенно переключает язык всего меню и описаний без перезапуска игры. |
 | **Кнопка `×` (Закрыть)** | Закрывает оверлей, снимает блокировку курсора и принудительно сохраняет `ets2_car_enhance.ini`. |
 | **Инфо-строка авто** | Показывает текущее имя мода, автоопределённый класс (`Гражданский` / `Спорт` / `Суперкар` / `Грузовик`), активный привод (`FWD` / `RWD` / `AWD`) и статус профиля (`Профиль: База` или `Профиль: ЕСТЬ`). |
@@ -502,7 +550,7 @@ Set inside ETS2 Options so chassis & braking match `v3.2.0` calibration:
 #### 🛠️ 7. Настройки, оверлей и диагностика (`Settings`)
 
 - **Язык и 4 цветовые темы:** `English / Русский` + `Hydrogen Dark`, `Carbon Slate`, `Cobalt Steel`, `Ember Dark`.
-- **Mini-HUD:** вкл/выкл, вид `Полный HUD` / `Компакт`, `Сброс позиции` (перетаскивается мышкой при открытом меню), `Масштаб (0.70x–1.80x)`.
+- **Двойной HUD (`HUD 1` + `HUD 2`):** отдельное включение **HUD 1 (Приборка)** и **HUD 2 (Шасси, ФФБ и статус)**, выбор **Стиля цифр** (`Modern` / `7-Seg` / `Bosch`), **Режима тахометра** (`Аналог` / `Цифра` / `Bosch RPM`), тумблер **Мини-адвизора и G-метра**, `Сброс позиции` (оба окна перетаскиваются мышкой при открытом меню), `Масштаб (0.70x–1.80x)`.
 - **Размытие скорости (`Alt+F9`):** DX11 радиальный Motion Blur + `Старт размытия (30–180 км/ч)`, `Сила (0.005–0.080)`, `Качество (4–16 сэмплов)`.
 - **Авто-пресеты при смене авто:** стартовая подгонка под класс (`Гражданский / Спорт / Суперкар`), если на машину нет личного профиля.
 - **Назначить кнопку меню на руль:** кнопки `1–128` (безопасно биндится даже при включённой передаче H-Shifter); также работают `Insert` и `Alt+F6`.
@@ -539,7 +587,7 @@ Set inside ETS2 Options so chassis & braking match `v3.2.0` calibration:
 
 ### 🚀 Установка, клавиши и сборка (RU)
 
-1. Скачай **`ETS2_Car_Enhance_v3.2.0_by_Fel1neee.zip`** (или отдельно `ets2_car_enhance.dll` и `ets2_car_enhance.ini`) из **[последнего релиза на GitHub](https://github.com/Fel1neee/ets2-car-enhance/releases/latest)** и скопируй в `<Папка_ETS2>\bin\win_x64\plugins\`.
+1. Скачай **`ETS2_Car_Enhance_v3.3.0_by_Fel1neee.zip`** (или отдельно `ets2_car_enhance.dll` и `ets2_car_enhance.ini`) из **[последнего релиза на GitHub](https://github.com/Fel1neee/ets2-car-enhance/releases/latest)** и скопируй в `<Папка_ETS2>\bin\win_x64\plugins\`.
 2. *(По желанию, эталонный тестовый мод)* Положи `Porsche_Cayman_GT4_Fel1neee.scs` (лежит в релизе v3.0.0) в `<Документы>\Euro Truck Simulator 2\mod\`.
 3. Запусти ETS2 в режиме **`64-bit` + `DirectX 11`**. Рекомендуемый мод на камеру: **MotionCab**.
 - **Горячие клавиши:** **`Insert` / `Alt+F6` / Кнопка на руле** (Меню + автосохранение) • **`Alt+F9`** (Motion Blur) • **`Alt+F10`** (Перезагрузка INI и профиля авто)

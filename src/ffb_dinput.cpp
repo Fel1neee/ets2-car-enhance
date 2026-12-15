@@ -1,5 +1,6 @@
 #define DIRECTINPUT_VERSION 0x0800
 #include <windows.h>
+#include <mmsystem.h>
 #include <dinput.h>
 #include <atomic>
 #include <cmath>
@@ -102,6 +103,8 @@ struct TrackedDevice {
     bool                   isDrivingDev      = false;
     bool                   isWheel           = false;
     bool                   isKeyboard        = false;
+    bool                   createdAfterHook  = false;
+    bool                   everAcquiredByGame = false;
     bool                   isAcquired        = false;
     bool                   ownCfAttempted    = false;
     bool                   hwDamperAttempted = false;
@@ -109,6 +112,7 @@ struct TrackedDevice {
     int                    lastDamperCoeff   = -1;
     int                    lastFricCoeff     = -1;
     double                 lastCondSendMs    = 0.0;
+    double                 lastStatusCheckMs = 0.0;
     DWORD                  xAxisOfs          = DIJOFS_X;
     bool                   hasCustomFormat   = false;
     DWORD                  dataFmtSize       = sizeof(DIJOYSTATE);
@@ -118,11 +122,18 @@ struct TrackedDevice {
     int                    lastLX            = 0;
     bool                   hasLastLX         = false;
     float                  lastNorm          = 0.0f;
+    float                  estPos            = 0.0f;
     float                  velSmooth         = 0.0f;
     int                    axisSignVotes     = 0;
     int                    steerMatchStreak  = 0;
     int                    inputAxisSign     = -1;   // -1: DIJOFS_X negative on left turn (standard HID wheel); +1: same sign as scsStr
     bool                   loggedAxisSign    = false;
+    bool                   loggedDataInspect = false;
+    DWORD                  lastDiSeq         = 0;
+    bool                   hasLastDiSeq      = false;
+    DWORD                  probeSize         = sizeof(DIJOYSTATE2);
+    bool                   probeDead         = false;
+    bool                   loggedProbeActive = false;
     int                    lastBtn           = 0;
     uint8_t                prevBtnMask[16]   = {};
     bool                   hasBtnState       = false;
@@ -155,6 +166,8 @@ std::atomic<float>        g_targetForce{0.0f};
 std::atomic<bool>         g_isTruckMode{false};
 std::atomic<bool>         g_prevOverrideActive{false};
 std::atomic<bool>         g_needSyncAllEffects{false};
+std::atomic<IDirectInputDevice8W*> g_activeWheelDev{nullptr};
+HANDLE                    g_ffbThread = nullptr;
 LARGE_INTEGER             g_fadeStartQpc{};
 LARGE_INTEGER             g_qpcFreq{};
 float                     g_lastSentForce = 0.0f;
@@ -278,6 +291,7 @@ CachedEffect* select_target_cf_locked(IDirectInputDevice8W* curDev) {
 }
 
 void hook_effect_vtable(IDirectInputEffect* eff);
+void update_steer_sample_locked(TrackedDevice& td, IDirectInputDevice8W* dev, int rawX);
 
 TrackedDevice* find_device_locked(IDirectInputDevice8W* dev) {
     if (!dev) return nullptr;
@@ -287,8 +301,25 @@ TrackedDevice* find_device_locked(IDirectInputDevice8W* dev) {
     return nullptr;
 }
 
+void mark_dev_own_effects_stopped_locked(IDirectInputDevice8W* dev) {
+    if (!dev) return;
+    for (auto& ce : g_effects) {
+        if (ce.dev == dev && ce.isOwnCreated) {
+            ce.started = false;
+        }
+    }
+    if (TrackedDevice* td = find_device_locked(dev)) {
+        td->lastDamperCoeff = -1;
+        td->lastFricCoeff   = -1;
+    }
+}
+
 void remove_released_object(void* obj) {
     if (!obj || !g_diCsReady.load(std::memory_order_acquire)) return;
+    IDirectInputDevice8W* curAct = g_activeWheelDev.load(std::memory_order_acquire);
+    if (curAct == obj) {
+        g_activeWheelDev.compare_exchange_strong(curAct, nullptr, std::memory_order_release);
+    }
     EnterCriticalSection(&g_diCs);
     for (size_t i = g_effects.size(); i > 0; --i) {
         if (g_effects[i - 1].eff == obj || g_effects[i - 1].dev == obj) {
@@ -356,8 +387,16 @@ CachedEffect* create_own_cf_locked(IDirectInputDevice8W* curDev) {
             hrAuto = curDev->SetProperty(DIPROP_AUTOCENTER, &dpAuto.diph);
             if (hrAuto == DIERR_ACQUIRED && oDevUnacquire) {
                 oDevUnacquire(curDev);
+                mark_dev_own_effects_stopped_locked(curDev);
                 hrAuto = curDev->SetProperty(DIPROP_AUTOCENTER, &dpAuto.diph);
-                if (oDevAcquire) oDevAcquire(curDev);
+                bool acqOk = false;
+                if (oDevAcquire) {
+                    HRESULT hrRe = oDevAcquire(curDev);
+                    acqOk = (hrRe == DI_OK || hrRe == S_FALSE);
+                }
+                if (TrackedDevice* td = find_device_locked(curDev)) {
+                    td->isAcquired = acqOk;
+                }
             }
         }
         char ab[128];
@@ -398,16 +437,19 @@ CachedEffect* create_own_cf_locked(IDirectInputDevice8W* curDev) {
             ce.effRole = EffRole::OwnCF;
             ce.isConstForce = true;
             ce.isOwnCreated = true;
-            ce.started = true;
+            ce.started = false;
             deep_copy_dieffect(ce, &effDesc, DIEP_ALLPARAMS);
             g_effects.push_back(ce);
+            HRESULT hrStart = E_FAIL;
             {
                 ScopedDiCall diGuard;
-                if (oEffStart) oEffStart(created, 1, 0);
+                hrStart = oEffStart ? oEffStart(created, 1, 0) : E_FAIL;
             }
-            char buf[160];
-            std::snprintf(buf, sizeof(buf), "[DINPUT_HOOK] Created own ConstantForce (mode=%s dev=0x%p)",
-                          (attempt == 0) ? "CARTESIAN" : "POLAR", reinterpret_cast<void*>(curDev));
+            g_effects.back().started = SUCCEEDED(hrStart);
+            char buf[192];
+            std::snprintf(buf, sizeof(buf), "[DINPUT_HOOK] Created own ConstantForce (mode=%s dev=0x%p startHr=0x%08X)",
+                          (attempt == 0) ? "CARTESIAN" : "POLAR", reinterpret_cast<void*>(curDev),
+                          static_cast<unsigned int>(hrStart));
             log_file_line(buf, true);
             return &g_effects.back();
         }
@@ -464,16 +506,19 @@ CachedEffect* create_own_condition_locked(IDirectInputDevice8W* curDev, REFGUID 
             ce.effRole      = role;
             ce.isConstForce = false;
             ce.isOwnCreated = true;
-            ce.started      = true;
+            ce.started      = false;
             deep_copy_dieffect(ce, &effDesc, DIEP_ALLPARAMS);
             g_effects.push_back(ce);
+            HRESULT hrStart = E_FAIL;
             {
                 ScopedDiCall diGuard;
-                if (oEffStart) oEffStart(created, 1, 0);
+                hrStart = oEffStart ? oEffStart(created, 1, 0) : E_FAIL;
             }
-            char buf[160];
-            std::snprintf(buf, sizeof(buf), "[DINPUT_HOOK] Created native HW %s (mode=%s dev=0x%p)",
-                          label, (attempt == 0) ? "CARTESIAN" : "POLAR", reinterpret_cast<void*>(curDev));
+            g_effects.back().started = SUCCEEDED(hrStart);
+            char buf[192];
+            std::snprintf(buf, sizeof(buf), "[DINPUT_HOOK] Created native HW %s (mode=%s dev=0x%p startHr=0x%08X)",
+                          label, (attempt == 0) ? "CARTESIAN" : "POLAR", reinterpret_cast<void*>(curDev),
+                          static_cast<unsigned int>(hrStart));
             log_file_line(buf, true);
             return &g_effects.back();
         }
@@ -490,7 +535,7 @@ bool update_condition_coeff_locked(CachedEffect* ce, int& lastCoeff, int targetC
     if (targetCoeff > 10000) targetCoeff = 10000;
     bool zeroEdge = (targetCoeff == 0 && lastCoeff != 0) || (targetCoeff > 0 && lastCoeff == 0);
     int diff = (targetCoeff > lastCoeff) ? (targetCoeff - lastCoeff) : (lastCoeff - targetCoeff);
-    if (lastCoeff >= 0 && !zeroEdge && (diff < 120 || (nowMs - lastSendMs) < 40.0)) {
+    if (ce->started && lastCoeff >= 0 && !zeroEdge && (diff < 120 || (nowMs - lastSendMs) < 40.0)) {
         return true;
     }
     DICONDITION cond{};
@@ -513,12 +558,12 @@ bool update_condition_coeff_locked(CachedEffect* ce, int& lastCoeff, int targetC
         ScopedDiCall diGuard;
         hr = oEffSetParams(ce->eff, &upd, DIEP_GAIN | DIEP_TYPESPECIFICPARAMS | DIEP_NORESTART);
         if (SUCCEEDED(hr) && !ce->started && oEffStart) {
-            oEffStart(ce->eff, 1, 0);
-            ce->started = true;
+            HRESULT hrSt = oEffStart(ce->eff, 1, 0);
+            ce->started = SUCCEEDED(hrSt);
         }
     }
     if (FAILED(hr)) {
-        if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED) {
+        if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED || hr == DIERR_NOTEXCLUSIVEACQUIRED) {
             ce->started = false;
             lastCoeff   = -1;
         } else {
@@ -590,16 +635,20 @@ void sync_all_effects_locked(bool overrideActive, IDirectInputEffect* keepCF = n
     }
 }
 
-void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
-    if (g_stopDi.load(std::memory_order_acquire) || !g_diCsReady.load(std::memory_order_acquire) || !oEffSetParams) return;
+void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev, bool fromWorker = false) {
+    if (!curDev || g_stopDi.load(std::memory_order_acquire) || !g_diCsReady.load(std::memory_order_acquire) || !oEffSetParams) return;
 
-    EnterCriticalSection(&g_diCs);
+    if (fromWorker) {
+        if (!TryEnterCriticalSection(&g_diCs)) return;
+    } else {
+        EnterCriticalSection(&g_diCs);
+    }
     if (g_stopDi.load(std::memory_order_acquire)) {
         LeaveCriticalSection(&g_diCs);
         return;
     }
 
-    TrackedDevice* curTd = ensure_device_tracked_locked(curDev);
+    TrackedDevice* curTd = fromWorker ? find_device_locked(curDev) : ensure_device_tracked_locked(curDev);
     bool curIsFfb = (curTd && (curTd->hasFfbCaps || curTd->isWheel));
     bool hasGameEff = false;
     if (curIsFfb) {
@@ -616,6 +665,9 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
         LeaveCriticalSection(&g_diCs);
         return;
     }
+    if (!fromWorker) {
+        g_activeWheelDev.store(curDev, std::memory_order_release);
+    }
 
     LARGE_INTEGER nowQpc{};
     QueryPerformanceCounter(&nowQpc);
@@ -624,7 +676,7 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
                  : static_cast<double>(GetTickCount64());
     if (curTd->lastEffSendQpc.QuadPart > 0 && g_qpcFreq.QuadPart > 0) {
         double dtMs = static_cast<double>(nowQpc.QuadPart - curTd->lastEffSendQpc.QuadPart) * 1000.0 / static_cast<double>(g_qpcFreq.QuadPart);
-        if (dtMs < 2.0) { // Per-device 500 Hz QPC gate (multiple FFB peripherals never starve the wheel)
+        if (dtMs < 1.65) { // Per-device ~500 Hz QPC gate (pairs with 2ms high-res worker timer)
             LeaveCriticalSection(&g_diCs);
             return;
         }
@@ -634,19 +686,28 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
     // Decay stale steering velocity when HID wheel stops emitting axis movement events
     if (curTd->hasLastLX && g_qpcFreq.QuadPart > 0) {
         double age = static_cast<double>(nowQpc.QuadPart - curTd->lastVelQpc.QuadPart) / static_cast<double>(g_qpcFreq.QuadPart);
-        if (age > 0.025) {
+        if (age > 0.045) {
             curTd->velSmooth *= 0.55f;
             if (std::fabs(curTd->velSmooth) < 0.005f) curTd->velSmooth = 0.0f;
             g_tel.dbg_raw_steer_vel.store(curTd->velSmooth, std::memory_order_relaxed);
+            g_tel.dbg_raw_steer_vel_car.store(static_cast<float>(curTd->inputAxisSign) * curTd->velSmooth, std::memory_order_relaxed);
         }
     }
 
     bool wantOverride = should_override_ffb();
-    bool wasOverride  = g_prevOverrideActive.exchange(wantOverride, std::memory_order_relaxed);
-    if (wantOverride && !wasOverride) {
+    if (fromWorker) {
+        if (!wantOverride || !g_prevOverrideActive.load(std::memory_order_relaxed) ||
+            g_needSyncAllEffects.load(std::memory_order_relaxed))
+        {
+            LeaveCriticalSection(&g_diCs);
+            return;
+        }
+    }
+    bool wasOverride = fromWorker ? true : g_prevOverrideActive.exchange(wantOverride, std::memory_order_relaxed);
+    if (!fromWorker && wantOverride && !wasOverride) {
         reset_fade_in();
     }
-    bool needSync     = g_needSyncAllEffects.exchange(false, std::memory_order_relaxed) || (wantOverride != wasOverride);
+    bool needSync = fromWorker ? false : (g_needSyncAllEffects.exchange(false, std::memory_order_relaxed) || (wantOverride != wasOverride));
 
     if (!wantOverride) {
         if (needSync) sync_all_effects_locked(false, nullptr);
@@ -660,29 +721,42 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
         return;
     }
 
-    // Ensure own native DirectInput8 ConstantForce + HW Damper + HW Friction exist on this FFB device.
-    // Always re-lookup pointers AFTER any push_back into g_effects so vector reallocation never dangles them!
-    CachedEffect* targetCF = select_target_cf_locked(curDev);
-    if ((!targetCF || !targetCF->isOwnCreated) && !curTd->ownCfAttempted) {
-        curTd->ownCfAttempted = true;
-        if (create_own_cf_locked(curDev)) {
-            needSync = true;
-        }
+    if (curTd->createdAfterHook && !curTd->everAcquiredByGame && !curTd->isAcquired) {
+        LeaveCriticalSection(&g_diCs);
+        return;
     }
-    if (!find_own_role_locked(curDev, EffRole::OwnDamper) && !curTd->hwDamperAttempted) {
-        curTd->hwDamperAttempted = true;
-        create_own_condition_locked(curDev, kGUID_Damper, EffRole::OwnDamper, "Damper");
-    }
-    if (!find_own_role_locked(curDev, EffRole::OwnFriction) && !curTd->hwFricAttempted) {
-        curTd->hwFricAttempted = true;
-        create_own_condition_locked(curDev, kGUID_Friction, EffRole::OwnFriction, "Friction");
+    if (fromWorker && !curTd->isAcquired) {
+        LeaveCriticalSection(&g_diCs);
+        return;
     }
 
-    targetCF                 = select_target_cf_locked(curDev);
+    // Ensure own native DirectInput8 ConstantForce + HW Damper + HW Friction exist on this FFB device (on game thread only!).
+    // Always re-lookup pointers AFTER any push_back into g_effects so vector reallocation never dangles them!
+    CachedEffect* targetCF = select_target_cf_locked(curDev);
+    if (!fromWorker) {
+        if ((!targetCF || !targetCF->isOwnCreated) && !curTd->ownCfAttempted) {
+            curTd->ownCfAttempted = true;
+            if (create_own_cf_locked(curDev)) {
+                needSync = true;
+            }
+        }
+        if (!find_own_role_locked(curDev, EffRole::OwnDamper) && !curTd->hwDamperAttempted) {
+            curTd->hwDamperAttempted = true;
+            create_own_condition_locked(curDev, kGUID_Damper, EffRole::OwnDamper, "Damper");
+        }
+        if (!find_own_role_locked(curDev, EffRole::OwnFriction) && !curTd->hwFricAttempted) {
+            curTd->hwFricAttempted = true;
+            create_own_condition_locked(curDev, kGUID_Friction, EffRole::OwnFriction, "Friction");
+        }
+        targetCF = select_target_cf_locked(curDev);
+    } else if (!targetCF || !targetCF->eff || !targetCF->isOwnCreated || !targetCF->started || needSync) {
+        LeaveCriticalSection(&g_diCs);
+        return;
+    }
     CachedEffect* hwDamper   = find_own_role_locked(curDev, EffRole::OwnDamper);
     CachedEffect* hwFriction = find_own_role_locked(curDev, EffRole::OwnFriction);
 
-    if (needSync) {
+    if (!fromWorker && needSync) {
         sync_all_effects_locked(true, targetCF ? targetCF->eff : nullptr);
     }
 
@@ -706,30 +780,34 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
         LeaveCriticalSection(&g_stateCs);
     }
 
-    // Update native hardware Damper & Friction (zero-latency inside wheel firmware!)
-    bool hwDamperActive = false;
-    bool hwFricActive   = false;
-    if (!pausedNow && useSynth) {
-        bool sentCond = false;
-        if (hwDamper && !hwDamper->dead) {
-            hwDamperActive = update_condition_coeff_locked(hwDamper, curTd->lastDamperCoeff, st.hwDamperCoeff, nowMs, curTd->lastCondSendMs, sentCond);
+    // Update native hardware Damper & Friction on game thread (40ms cadence; zero-latency inside wheel firmware!)
+    bool hwDamperActive = (hwDamper && !hwDamper->dead && hwDamper->started);
+    bool hwFricActive   = (hwFriction && !hwFriction->dead && hwFriction->started);
+    if (!fromWorker) {
+        hwDamperActive = false;
+        hwFricActive   = false;
+        if (!pausedNow && useSynth) {
+            bool sentCond = false;
+            if (hwDamper && !hwDamper->dead) {
+                hwDamperActive = update_condition_coeff_locked(hwDamper, curTd->lastDamperCoeff, st.hwDamperCoeff, nowMs, curTd->lastCondSendMs, sentCond);
+            }
+            if (hwFriction && !hwFriction->dead) {
+                hwFricActive = update_condition_coeff_locked(hwFriction, curTd->lastFricCoeff, st.hwFrictionCoeff, nowMs, curTd->lastCondSendMs, sentCond);
+            }
+            if (sentCond) curTd->lastCondSendMs = nowMs;
+        } else if (pausedNow) {
+            bool sentCond = false;
+            if (hwDamper && !hwDamper->dead && curTd->lastDamperCoeff > 0) {
+                update_condition_coeff_locked(hwDamper, curTd->lastDamperCoeff, 0, nowMs, curTd->lastCondSendMs, sentCond);
+            }
+            if (hwFriction && !hwFriction->dead && curTd->lastFricCoeff > 0) {
+                update_condition_coeff_locked(hwFriction, curTd->lastFricCoeff, 0, nowMs, curTd->lastCondSendMs, sentCond);
+            }
+            if (sentCond) curTd->lastCondSendMs = nowMs;
         }
-        if (hwFriction && !hwFriction->dead) {
-            hwFricActive = update_condition_coeff_locked(hwFriction, curTd->lastFricCoeff, st.hwFrictionCoeff, nowMs, curTd->lastCondSendMs, sentCond);
-        }
-        if (sentCond) curTd->lastCondSendMs = nowMs;
-    } else if (pausedNow) {
-        bool sentCond = false;
-        if (hwDamper && !hwDamper->dead && curTd->lastDamperCoeff > 0) {
-            update_condition_coeff_locked(hwDamper, curTd->lastDamperCoeff, 0, nowMs, curTd->lastCondSendMs, sentCond);
-        }
-        if (hwFriction && !hwFriction->dead && curTd->lastFricCoeff > 0) {
-            update_condition_coeff_locked(hwFriction, curTd->lastFricCoeff, 0, nowMs, curTd->lastCondSendMs, sentCond);
-        }
-        if (sentCond) curTd->lastCondSendMs = nowMs;
+        g_tel.dbg_hw_damper_ok.store(hwDamperActive, std::memory_order_relaxed);
+        g_tel.dbg_hw_friction_ok.store(hwFricActive, std::memory_order_relaxed);
     }
-    g_tel.dbg_hw_damper_ok.store(hwDamperActive, std::memory_order_relaxed);
-    g_tel.dbg_hw_friction_ok.store(hwFricActive, std::memory_order_relaxed);
 
     if (targetCF && targetCF->eff) {
         float fade = current_fade_mul();
@@ -739,27 +817,65 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
         static float s_dsBlockFxTimer = 0.0f;
 
         if (pausedNow) {
-            desiredNorm = 0.0f;
+            desiredNorm      = 0.0f;
             s_dsBlockFxTimer = 0.0f;
         } else if (useSynth) {
             PluginConfig cfgSnap = get_cfg_snapshot();
-            bool  diAxisOk = curTd->hasLastLX;
+            bool  diAxisOk = false;
+            bool  axisSignVerified = false;
             float rawVelCar = st.steerVelFallback;
-            if (diAxisOk) {
-                rawVelCar = static_cast<float>(curTd->inputAxisSign) * curTd->velSmooth;
-            } else {
-                // If ETS2 reads wheel axis through another DI device handle than the FFB effect handle, share its 1kHz velocity!
+            double maxAxisAge = fromWorker ? 0.0028 : 0.060;
+            if (curTd->hasLastLX && g_qpcFreq.QuadPart > 0) {
+                double age = static_cast<double>(nowQpc.QuadPart - curTd->lastVelQpc.QuadPart) / static_cast<double>(g_qpcFreq.QuadPart);
+                if (age >= 0.0 && age < maxAxisAge) {
+                    diAxisOk = true;
+                    axisSignVerified = curTd->loggedAxisSign || g_tel.dbg_di_axis_verified.load(std::memory_order_relaxed);
+                    rawVelCar = static_cast<float>(curTd->inputAxisSign) * curTd->velSmooth;
+                }
+            }
+            if (!diAxisOk) {
                 for (const auto& d : g_devices) {
-                    if (!d.isKeyboard && (d.isWheel || d.hasFfbCaps || d.isDrivingDev) && d.hasLastLX) {
-                        double age = (g_qpcFreq.QuadPart > 0)
-                                   ? (static_cast<double>(nowQpc.QuadPart - d.lastVelQpc.QuadPart) / static_cast<double>(g_qpcFreq.QuadPart))
-                                   : 1.0;
-                        if (age >= 0.0 && age < 0.08) {
+                    if (!d.isKeyboard && (d.isWheel || d.hasFfbCaps || d.isDrivingDev) && d.hasLastLX && g_qpcFreq.QuadPart > 0) {
+                        double age = static_cast<double>(nowQpc.QuadPart - d.lastVelQpc.QuadPart) / static_cast<double>(g_qpcFreq.QuadPart);
+                        if (age >= 0.0 && age < maxAxisAge) {
                             diAxisOk  = true;
+                            axisSignVerified = d.loggedAxisSign || g_tel.dbg_di_axis_verified.load(std::memory_order_relaxed);
                             rawVelCar = static_cast<float>(d.inputAxisSign) * d.velSmooth;
                             break;
                         }
                     }
+                }
+            }
+            // Direct 500 Hz GetDeviceState axis snapshot (does not flush buffered GetDeviceData!)
+            if (!diAxisOk && curTd->isAcquired && !curTd->probeDead && oDevGetDeviceState) {
+                alignas(16) uint8_t stateBuf[sizeof(DIJOYSTATE2)] = {};
+                HRESULT hrSt = E_FAIL;
+                {
+                    ScopedDiCall diGuard;
+                    hrSt = oDevGetDeviceState(curDev, curTd->probeSize, stateBuf);
+                    if (hrSt == DIERR_INVALIDPARAM && curTd->probeSize == sizeof(DIJOYSTATE2)) {
+                        curTd->probeSize = sizeof(DIJOYSTATE);
+                        hrSt = oDevGetDeviceState(curDev, curTd->probeSize, stateBuf);
+                    }
+                }
+                if (SUCCEEDED(hrSt) && curTd->probeSize >= curTd->xAxisOfs + sizeof(LONG)) {
+                    LONG rawX = *reinterpret_cast<const LONG*>(stateBuf + curTd->xAxisOfs);
+                    update_steer_sample_locked(*curTd, curDev, static_cast<int>(rawX));
+                    diAxisOk = curTd->hasLastLX;
+                    axisSignVerified = curTd->loggedAxisSign || g_tel.dbg_di_axis_verified.load(std::memory_order_relaxed);
+                    rawVelCar = static_cast<float>(curTd->inputAxisSign) * curTd->velSmooth;
+                    if (!curTd->loggedProbeActive) {
+                        curTd->loggedProbeActive = true;
+                        char pbuf[160];
+                        std::snprintf(pbuf, sizeof(pbuf),
+                                      "[DINPUT_HOOK] Direct 500Hz GetDeviceState axis fallback active (dev=0x%p cb=%lu)",
+                                      reinterpret_cast<void*>(curDev), static_cast<unsigned long>(curTd->probeSize));
+                        log_file_line(pbuf, true);
+                    }
+                } else if (hrSt == DIERR_INPUTLOST || hrSt == DIERR_NOTACQUIRED) {
+                    if (fromWorker) curTd->isAcquired = false;
+                } else if (hrSt == DIERR_INVALIDPARAM || hrSt == DIERR_UNSUPPORTED) {
+                    curTd->probeDead = true;
                 }
             }
             // Verified live on wheel: with dir0=+10000 motor polarity mapping is -1.0f;
@@ -768,14 +884,16 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
             g_tel.dbg_di_axis_sign.store(cfgSnap.ffb_invert ? 1 : -1, std::memory_order_relaxed);
             auto  clampL    = [](float v, float lo, float hi) { return (v < lo) ? lo : ((v > hi) ? hi : v); };
 
-            // 1. Pure Linear CSP Gyro Precession (ZERO discontinuous returnAssist / centerOscBoost crutches, NEVER lagged fallback!)
-            float gyroDI = diAxisOk
-                         ? clampL(rawVelCar * st.gyroScale * carToDi, -0.35f, 0.35f)
+            // 1. Light crisp AC/iRacing-style CSP Gyro Precession (fast wheel, zero sluggish syrup)
+            float gyroDI = (diAxisOk && axisSignVerified)
+                         ? clampL(rawVelCar * st.gyroScale * carToDi, -0.18f, 0.18f)
                          : 0.0f;
             dbgGyro = gyroDI;
 
-            // 2. Software Damper & Parking Scrub ONLY when hardware condition effects aren't supported
-            float swDamperDI = hwDamperActive ? 0.0f : clampL(rawVelCar * 0.22f * (cfgSnap.ffb_damper * 0.01f) * carToDi, -0.35f, 0.35f);
+            // 2. Software Damper ONLY when HW condition effect isn't active (let Simagic HW Damper do its job cleanly without mud!)
+            float swDamperDI = hwDamperActive
+                             ? 0.0f
+                             : ((diAxisOk && axisSignVerified) ? clampL(rawVelCar * 0.22f * (cfgSnap.ffb_damper * 0.01f) * carToDi, -0.28f, 0.28f) : 0.0f);
             float swFricDI   = hwFricActive   ? 0.0f : ((std::tanh(rawVelCar * 4.0f) * 0.16f + clampL(rawVelCar * 0.14f, -0.22f, 0.22f)) * st.parkWeight * carToDi);
 
             // 3. Engine Firing Harmonic & Steering Column Resonance (present across ENTIRE RPM band; clear at 15-40%!)
@@ -799,11 +917,11 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
             // 4. Real Road Surface Feedback ONLY from actual SCS wheel_substance (Cobble/Gravel/Dirt/Grass/Shoulder; smooth asphalt = 0 fake buzz!)
             float texPart  = 0.0f;
             float roadGain = clampL(cfgSnap.ffb_road_gain * 0.01f, 0.0f, 1.5f);
-            if (roadGain > 0.005f && st.speedKmh > 8.0f && (st.surfKind != 0 || st.surfAsym > 0.04f)) {
+            if (roadGain > 0.005f && st.speedKmh > 1.5f && (st.surfKind != 0 || st.surfAsym > 0.04f)) {
                 float roadHz = 12.0f + clampL(st.speedKmh * 0.15f, 0.0f, 20.0f);
                 g_synthRoadPhase += dtSend * 6.2831853f * roadHz;
                 if (g_synthRoadPhase > 628.3185f) g_synthRoadPhase -= 628.3185f;
-                float texSpd  = clampL((st.speedKmh - 8.0f) / 28.0f, 0.0f, 1.0f);
+                float texSpd  = clampL((st.speedKmh - 1.5f) / 14.0f, 0.0f, 1.0f);
                 float texWave = 0.0f;
                 if (st.surfKind == 1) { // Cobble
                     texWave = 0.075f * (0.72f * std::sin(g_synthRoadPhase * 1.35f) + 0.28f * std::cos(g_synthRoadPhase * 2.70f)) * texSpd;
@@ -821,7 +939,7 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
             // 5. Tire lockup / ABS / understeer breakaway scrub
             float scrubPart = 0.0f;
             float scrubAmp  = (st.understeerRatio > 0.25f)
-                            ? ((st.understeerRatio - 0.25f) / 0.75f) * 0.055f * clampL((st.speedKmh - 20.0f) / 25.0f, 0.0f, 1.0f)
+                            ? ((st.understeerRatio - 0.25f) / 0.75f) * 0.055f * clampL((st.speedKmh - 1.5f) / 15.0f, 0.0f, 1.0f)
                             : 0.0f;
             if (st.frontLockAmp > 0.08f && st.frontLockAmp * 0.085f > scrubAmp) scrubAmp = st.frontLockAmp * 0.085f;
             if (st.absActive && 0.052f > scrubAmp) scrubAmp = 0.052f;
@@ -832,9 +950,10 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
                 scrubPart = std::sin(g_synthScrubPhase) * scrubAmp * clampL(cfgSnap.ffb_scrub_gain * 0.01f, 0.0f, 1.5f);
             }
 
-            // Separate rack torque scaling (Overall Gain) from tactile effects scaling so DD users at 35-50% Overall still feel effects clearly!
+            // Separate rack torque scaling (Overall Gain) from tactile effects scaling so DD users at 35-50% Overall feel effects,
+            // while keeping effects <= ogNorm at high DD gains (85%+) so bumps never amplify past rack torque!
             float ogNorm  = clampL(cfgSnap.ffb_overall_gain * 0.01f, 0.0f, 2.0f);
-            float fxScale = (ogNorm > 0.01f) ? clampL(0.55f + 0.45f * ogNorm, 0.45f, 1.35f) : 0.0f;
+            float fxScale = (ogNorm > 0.01f) ? clampL(0.40f + 0.45f * ogNorm, 0.40f, 1.35f) : 0.0f;
 
             if (g_tel.downshift_blocked_fx.exchange(false, std::memory_order_relaxed)) {
                 s_dsBlockFxTimer = 0.075f;
@@ -845,8 +964,9 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
                 dsPulse = std::sin((0.075f - s_dsBlockFxTimer) * 6.2831853f * 42.0f) * 0.14f;
             }
 
+            // Direct physical tire/rack torque without artificial LPF phase lag
             float rackTorque = (st.carTorque * carToDi + gyroDI + swDamperDI + swFricDI) * ogNorm;
-            float effectsSum = clampL((st.bumpPart * carToDi + engineResPart + texPart + scrubPart + dsPulse) * fxScale, -0.26f, 0.26f);
+            float effectsSum = clampL((st.bumpPart * carToDi + engineResPart + texPart + scrubPart + dsPulse) * fxScale, -0.58f, 0.58f);
             float rawSum     = rackTorque + effectsSum;
 
             // Gear-wheel deadzone boost strictly when min_force > 0 (smooth ramp from 0.6%)
@@ -872,6 +992,50 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
             g_tel.dbg_ffb_sat.store(st.satPart, std::memory_order_relaxed);
             g_tel.dbg_ffb_bumps.store(st.bumpPart + texPart, std::memory_order_relaxed);
             g_tel.dbg_ffb_clip.store(clipNow, std::memory_order_relaxed);
+
+            // Real closed-loop telemetry diagnostics (logged every 2.5s while driving >25 km/h to verify actual Hz & damping)
+            {
+                static double s_diagWinStartMs = 0.0;
+                static int    s_diagCount = 0;
+                static float  s_diagDtMin = 999.0f, s_diagDtMax = 0.0f;
+                static float  s_diagPeakVel = 0.0f, s_diagPeakSat = 0.0f, s_diagPeakGyro = 0.0f, s_diagPeakBump = 0.0f;
+                static float  s_diagGlatMin = 99.0f, s_diagGlatMax = -99.0f;
+                if (s_diagWinStartMs <= 0.0) s_diagWinStartMs = nowMs;
+                ++s_diagCount;
+                float dtMsCur = dtSend * 1000.0f;
+                if (dtMsCur < s_diagDtMin) s_diagDtMin = dtMsCur;
+                if (dtMsCur > s_diagDtMax) s_diagDtMax = dtMsCur;
+                if (std::fabs(rawVelCar) > std::fabs(s_diagPeakVel)) s_diagPeakVel = rawVelCar;
+                if (std::fabs(st.carTorque) > std::fabs(s_diagPeakSat)) s_diagPeakSat = st.carTorque;
+                if (std::fabs(gyroDI) > std::fabs(s_diagPeakGyro)) s_diagPeakGyro = gyroDI;
+                if (std::fabs(st.bumpPart) > std::fabs(s_diagPeakBump)) s_diagPeakBump = st.bumpPart;
+                float gLatCur = g_tel.dbg_g_lat.load(std::memory_order_relaxed) / 3.80f;
+                if (gLatCur < s_diagGlatMin) s_diagGlatMin = gLatCur;
+                if (gLatCur > s_diagGlatMax) s_diagGlatMax = gLatCur;
+                double winMs = nowMs - s_diagWinStartMs;
+                if (winMs >= 2500.0) {
+                    if (st.speedKmh > 25.0f) {
+                        double hz = static_cast<double>(s_diagCount) * 1000.0 / winMs;
+                        char dbuf[256];
+                        std::snprintf(dbuf, sizeof(dbuf),
+                            "[FFB_DIAG] hz=%.1f dt=[%.2f..%.2f]ms spd=%.0f str=%.3f pkVel=%.2f pkCarTq=%.3f pkGyro=%.3f pkBmp=%.3f gLat=[%.2f..%.2f] out=%.3f og=%.0f%% dmp=%d",
+                            hz, s_diagDtMin, s_diagDtMax, st.speedKmh, g_tel.steer.load(std::memory_order_relaxed),
+                            s_diagPeakVel, s_diagPeakSat, s_diagPeakGyro, s_diagPeakBump,
+                            s_diagGlatMin, s_diagGlatMax, desiredNorm, cfgSnap.ffb_overall_gain, st.hwDamperCoeff);
+                        log_file_line(dbuf, true);
+                    }
+                    s_diagWinStartMs = nowMs;
+                    s_diagCount = 0;
+                    s_diagDtMin = 999.0f;
+                    s_diagDtMax = 0.0f;
+                    s_diagPeakVel = 0.0f;
+                    s_diagPeakSat = 0.0f;
+                    s_diagPeakGyro = 0.0f;
+                    s_diagPeakBump = 0.0f;
+                    s_diagGlatMin = 99.0f;
+                    s_diagGlatMax = -99.0f;
+                }
+            }
         } else {
             desiredNorm = g_targetForce.load(std::memory_order_relaxed) * fade;
             if (desiredNorm >  1.0f) desiredNorm =  1.0f;
@@ -920,7 +1084,7 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
             if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED) {
                 curTd->isAcquired = false;
                 bool reacquired = false;
-                if (targetCF->dev && oDevAcquire) {
+                if (!fromWorker && targetCF->dev && oDevAcquire) {
                     HRESULT hrAcq = oDevAcquire(targetCF->dev);
                     reacquired = (hrAcq == DI_OK || hrAcq == S_FALSE);
                     curTd->isAcquired = reacquired;
@@ -938,8 +1102,8 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
                         if (!targetCF->isOwnCreated) rebind_orig_pointers(*targetCF);
                         hr = oEffSetParams(targetCF->eff, &upd, updFlags);
                         if (SUCCEEDED(hr) && oEffStart) {
-                            oEffStart(targetCF->eff, 1, 0);
-                            targetCF->started = true;
+                            HRESULT hrSt = oEffStart(targetCF->eff, 1, 0);
+                            targetCF->started = SUCCEEDED(hrSt);
                         }
                     }
                     static double s_lastRecLogMs = 0.0;
@@ -947,6 +1111,15 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
                         s_lastRecLogMs = nowMs;
                         log_file_line("[DINPUT_HOOK] DIERR_INPUTLOST recovered via Acquire() + 0.5s fade-in", false);
                     }
+                }
+            } else if (hr == DIERR_NOTEXCLUSIVEACQUIRED) {
+                targetCF->started = false;
+                if (hwDamper)   hwDamper->started   = false;
+                if (hwFriction) hwFriction->started = false;
+                static bool s_loggedNonExcl = false;
+                if (!s_loggedNonExcl) {
+                    s_loggedNonExcl = true;
+                    log_file_line("[DINPUT_HOOK] SetParameters waiting for exclusive Acquire (DIERR_NOTEXCLUSIVEACQUIRED)", true);
                 }
             } else if (FAILED(hr)) {
                 static bool s_loggedErr = false;
@@ -981,12 +1154,28 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
                     }
                 }
             } else if (!targetCF->started && oEffStart) {
-                oEffStart(cfEff, 1, 0);
-                targetCF->started = true;
+                HRESULT hrSt = oEffStart(cfEff, 1, 0);
+                targetCF->started = SUCCEEDED(hrSt);
+            } else if (!pausedNow && targetCF->isOwnCreated && (nowMs - curTd->lastStatusCheckMs >= 250.0)) {
+                curTd->lastStatusCheckMs = nowMs;
+                DWORD effStatus = 0;
+                if (SUCCEEDED(cfEff->GetEffectStatus(&effStatus)) && (effStatus & DIEGES_PLAYING) == 0 && oEffStart) {
+                    HRESULT hrSt = oEffStart(cfEff, 1, 0);
+                    targetCF->started = SUCCEEDED(hrSt);
+                    static double s_lastRestartLogMs = 0.0;
+                    if (nowMs - s_lastRestartLogMs >= 2000.0) {
+                        s_lastRestartLogMs = nowMs;
+                        char rbuf[128];
+                        std::snprintf(rbuf, sizeof(rbuf), "[DINPUT_HOOK] Restarted stopped CF effect (status=0x%lX startHr=0x%08X)",
+                                      static_cast<unsigned long>(effStatus), static_cast<unsigned int>(hrSt));
+                        log_file_line(rbuf, true);
+                    }
+                }
             }
         }
 
-        if (SUCCEEDED(hr) && targetCF) {
+        bool ffbReadyNow = SUCCEEDED(hr) && targetCF && targetCF->started;
+        if (ffbReadyNow) {
             static bool s_loggedActive = false;
             if (!s_loggedActive) {
                 s_loggedActive = true;
@@ -996,7 +1185,7 @@ void send_pure_ffb_on_input_thread(IDirectInputDevice8W* curDev) {
                 log_file_line(abuf, true);
             }
         }
-        g_tel.dbg_ffb_ready.store(SUCCEEDED(hr), std::memory_order_relaxed);
+        g_tel.dbg_ffb_ready.store(ffbReadyNow, std::memory_order_relaxed);
     } else {
         g_tel.dbg_ffb_ready.store(false, std::memory_order_relaxed);
     }
@@ -1032,15 +1221,29 @@ void update_steer_sample_locked(TrackedDevice& td, IDirectInputDevice8W* dev, in
 
     LARGE_INTEGER now{};
     QueryPerformanceCounter(&now);
-    if (td.hasLastLX && g_qpcFreq.QuadPart > 0) {
+    if (!td.hasLastLX) {
+        td.estPos    = norm;
+        td.velSmooth = 0.0f;
+    } else if (g_qpcFreq.QuadPart > 0) {
         double dt = static_cast<double>(now.QuadPart - td.lastVelQpc.QuadPart) / static_cast<double>(g_qpcFreq.QuadPart);
-        if (dt > 0.0005 && dt < 0.15) {
-            float instVel = static_cast<float>((norm - td.lastNorm) / dt);
-            if (instVel >  25.0f) instVel =  25.0f;
-            if (instVel < -25.0f) instVel = -25.0f;
-            float alpha = static_cast<float>(dt / (0.004 + dt)); // ~4 ms LPF preserves fast DD stabilization response while smoothing 1kHz steps
-            td.velSmooth += (instVel - td.velSmooth) * alpha;
+        if (dt >= 0.15) {
+            td.estPos    = norm;
+            td.velSmooth = 0.0f;
+        } else if (dt > 0.0004) {
+            // Critically damped 2nd-order alpha-beta tracking observer (f_n = 28 Hz -> omega = 175.9 rad/s):
+            // ~3 ms tracking lag vs 12 ms EMA, with -40 dB/dec quantization grit rejection at 500 Hz!
+            float dtF   = static_cast<float>(dt);
+            float xPred = td.estPos + td.velSmooth * dtF;
+            float err   = norm - xPred;
+            float lam   = static_cast<float>(std::exp(-175.9 * dt));
+            float alpha = 1.0f - lam * lam;
+            float beta  = (1.0f - lam) * (1.0f - lam);
+            td.estPos    = xPred + alpha * err;
+            td.velSmooth += (beta / dtF) * err;
+            if (td.velSmooth >  25.0f) td.velSmooth =  25.0f;
+            if (td.velSmooth < -25.0f) td.velSmooth = -25.0f;
             g_tel.dbg_raw_steer_vel.store(td.velSmooth, std::memory_order_relaxed);
+            g_tel.dbg_raw_steer_vel_car.store(static_cast<float>(td.inputAxisSign) * td.velSmooth, std::memory_order_relaxed);
         }
     }
     td.lastLX     = rawX;
@@ -1060,10 +1263,10 @@ void update_steer_sample_locked(TrackedDevice& td, IDirectInputDevice8W* dev, in
 
     // Calibrate raw DI input axis sign vs SCS steering (+ = left) ONLY for velocity orientation; NEVER invert FFB motor polarity!
     float scsStr = g_tel.steer.load(std::memory_order_relaxed);
-    if (std::fabs(norm) > 0.04f && std::fabs(scsStr) > 0.03f) {
+    if (std::fabs(norm) > 0.015f && std::fabs(scsStr) > 0.012f) {
         int observedInputSign = ((norm * scsStr) >= 0.0f) ? 1 : -1;
         if (observedInputSign != td.inputAxisSign) {
-            if (++td.axisSignVotes >= 5) {
+            if (++td.axisSignVotes >= 3) {
                 td.inputAxisSign    = observedInputSign;
                 td.axisSignVotes    = 0;
                 td.steerMatchStreak = 0;
@@ -1072,7 +1275,9 @@ void update_steer_sample_locked(TrackedDevice& td, IDirectInputDevice8W* dev, in
             td.axisSignVotes = 0;
             if (td.steerMatchStreak < 100) ++td.steerMatchStreak;
         }
-        g_tel.dbg_di_axis_verified.store(true, std::memory_order_relaxed);
+        if (td.steerMatchStreak >= 2) {
+            g_tel.dbg_di_axis_verified.store(true, std::memory_order_relaxed);
+        }
         if (!td.loggedAxisSign) {
             td.loggedAxisSign = true;
             char ab[128];
@@ -1083,8 +1288,8 @@ void update_steer_sample_locked(TrackedDevice& td, IDirectInputDevice8W* dev, in
     }
 }
 
-// Track raw steering velocity & 128 wheel buttons from buffered GetDeviceData (used by ETS2!)
-void inspect_device_data(IDirectInputDevice8W* dev, DWORD cbObj, LPDIDEVICEOBJECTDATA rgdod, DWORD count) {
+// Track raw steering velocity & 128 wheel buttons from buffered GetDeviceData (handles both drain & DIGDD_PEEK via dwSequence dedup)
+void inspect_device_data(IDirectInputDevice8W* dev, DWORD cbObj, LPDIDEVICEOBJECTDATA rgdod, DWORD count, DWORD flags) {
     if (!rgdod || count == 0 || cbObj < sizeof(DIDEVICEOBJECTDATA)) return;
     if (g_stopDi.load(std::memory_order_acquire) || !g_diCsReady.load(std::memory_order_acquire)) return;
 
@@ -1096,12 +1301,35 @@ void inspect_device_data(IDirectInputDevice8W* dev, DWORD cbObj, LPDIDEVICEOBJEC
     TrackedDevice* td = ensure_device_tracked_locked(dev);
     if (td && !td->isKeyboard) {
         td->isAcquired = true;
-        bool hasAxisSample = false;
-        int  lastAxisSample = 0;
+        td->everAcquiredByGame = true;
+        if ((td->isWheel || td->hasFfbCaps || td->isDrivingDev) && !td->loggedDataInspect) {
+            td->loggedDataInspect = true;
+            const auto* firstObj = reinterpret_cast<const DIDEVICEOBJECTDATA*>(rgdod);
+            char dbuf[160];
+            std::snprintf(dbuf, sizeof(dbuf),
+                          "[DINPUT_HOOK] Wheel GetDeviceData dev=0x%p flags=0x%lX cbObj=%lu cnt=%lu ofs0=0x%lX xOfs=0x%lX",
+                          reinterpret_cast<void*>(dev), static_cast<unsigned long>(flags),
+                          static_cast<unsigned long>(cbObj), static_cast<unsigned long>(count),
+                          static_cast<unsigned long>(firstObj->dwOfs), static_cast<unsigned long>(td->xAxisOfs));
+            log_file_line(dbuf, true);
+        }
+        bool  hasAxisSample = false;
+        int   lastAxisSample = 0;
+        bool  hadPrevSeq = td->hasLastDiSeq;
+        DWORD prevSeq    = td->lastDiSeq;
+        DWORD maxSeq     = prevSeq;
+        bool  sawNewSeq  = false;
         constexpr DWORD kBtnBase = sizeof(LONG) * 8 + sizeof(DWORD) * 4; // 48 == offsetof(DIJOYSTATE/2, rgbButtons)
         for (DWORD i = 0; i < count; ++i) {
             const auto* obj = reinterpret_cast<const DIDEVICEOBJECTDATA*>(
                 reinterpret_cast<const uint8_t*>(rgdod) + static_cast<size_t>(i) * cbObj);
+            if (hadPrevSeq && static_cast<LONG>(obj->dwSequence - prevSeq) <= 0) {
+                continue;
+            }
+            if (!sawNewSeq || static_cast<LONG>(obj->dwSequence - maxSeq) > 0) {
+                maxSeq    = obj->dwSequence;
+                sawNewSeq = true;
+            }
             if ((td->isWheel || td->hasFfbCaps || td->isDrivingDev) && obj->dwOfs == td->xAxisOfs) {
                 lastAxisSample = static_cast<int>(static_cast<LONG>(obj->dwData));
                 hasAxisSample  = true;
@@ -1129,6 +1357,10 @@ void inspect_device_data(IDirectInputDevice8W* dev, DWORD cbObj, LPDIDEVICEOBJEC
                 }
             }
         }
+        if (sawNewSeq) {
+            td->lastDiSeq    = maxSeq;
+            td->hasLastDiSeq = true;
+        }
         // Sample steering velocity ONCE per batch using final axis position so multi-packet bursts don't create sub-ms dt spikes
         if (hasAxisSample) {
             update_steer_sample_locked(*td, dev, lastAxisSample);
@@ -1150,6 +1382,7 @@ void inspect_device_state(IDirectInputDevice8W* dev, DWORD cbData, LPVOID lpvDat
     if (TrackedDevice* td = ensure_device_tracked_locked(dev)) {
         if (!td->isKeyboard) {
             td->isAcquired = true;
+            td->everAcquiredByGame = true;
             const uint8_t* bytes = reinterpret_cast<const uint8_t*>(lpvData);
             if (!td->hasCustomFormat && cbData >= sizeof(DIJOYSTATE)) {
                 auto* js = reinterpret_cast<const DIJOYSTATE*>(lpvData);
@@ -1335,17 +1568,32 @@ ULONG STDMETHODCALLTYPE hkDevRelease(IDirectInputDevice8W* dev) {
 
 HRESULT STDMETHODCALLTYPE hkDevAcquire(IDirectInputDevice8W* dev) {
     HRESULT hr = oDevAcquire ? oDevAcquire(dev) : DI_OK;
-    if (!in_our_di_call() && !g_stopDi.load(std::memory_order_acquire) && (hr == DI_OK || hr == S_FALSE) && g_diCsReady.load(std::memory_order_acquire)) {
+    if (!in_our_di_call() && !g_stopDi.load(std::memory_order_acquire) && g_diCsReady.load(std::memory_order_acquire)) {
         bool doReset = false;
         EnterCriticalSection(&g_diCs);
         if (!g_stopDi.load(std::memory_order_acquire)) {
             if (TrackedDevice* td = find_device_locked(dev)) {
                 bool isWheel = td->hasFfbCaps || td->isWheel;
-                bool wasAcq  = td->isAcquired;
-                td->isAcquired = true;
-                // Only reset fade & re-sync when an FFB wheel genuinely transitions unacquired -> acquired (hr == DI_OK, never S_FALSE)
-                if (hr == DI_OK && isWheel && !wasAcq) {
-                    doReset = true;
+                if (hr == DI_OK || hr == S_FALSE) {
+                    bool wasAcq = td->isAcquired;
+                    td->isAcquired = true;
+                    td->everAcquiredByGame = true;
+                    if (hr == DI_OK && isWheel) {
+                        // DirectInput unloads/stops FFB effects across Unacquire/Acquire transitions
+                        mark_dev_own_effects_stopped_locked(dev);
+                        if (!wasAcq) doReset = true;
+                    }
+                } else if (isWheel) {
+                    td->isAcquired = false;
+                    static DWORD s_lastFailTick = 0;
+                    DWORD nowTick = GetTickCount();
+                    if (nowTick - s_lastFailTick >= 2000) {
+                        s_lastFailTick = nowTick;
+                        char abuf[128];
+                        std::snprintf(abuf, sizeof(abuf), "[DINPUT_HOOK] Acquire failed dev=0x%p hr=0x%08X",
+                                      reinterpret_cast<void*>(dev), static_cast<unsigned int>(hr));
+                        log_file_line(abuf, true);
+                    }
                 }
             }
         }
@@ -1363,6 +1611,7 @@ HRESULT STDMETHODCALLTYPE hkDevUnacquire(IDirectInputDevice8W* dev) {
         EnterCriticalSection(&g_diCs);
         if (TrackedDevice* td = find_device_locked(dev)) {
             td->isAcquired = false;
+            mark_dev_own_effects_stopped_locked(dev);
         }
         LeaveCriticalSection(&g_diCs);
     }
@@ -1370,7 +1619,21 @@ HRESULT STDMETHODCALLTYPE hkDevUnacquire(IDirectInputDevice8W* dev) {
 }
 
 HRESULT STDMETHODCALLTYPE hkDevSetCoopLevel(IDirectInputDevice8W* dev, HWND hwnd, DWORD flags) {
-    return oDevSetCoopLevel ? oDevSetCoopLevel(dev, hwnd, flags) : DI_OK;
+    HRESULT hr = oDevSetCoopLevel ? oDevSetCoopLevel(dev, hwnd, flags) : DI_OK;
+    if (!in_our_di_call() && g_diCsReady.load(std::memory_order_acquire) && !g_stopDi.load(std::memory_order_acquire)) {
+        EnterCriticalSection(&g_diCs);
+        if (TrackedDevice* td = find_device_locked(dev)) {
+            if (td->hasFfbCaps || td->isWheel || td->isDrivingDev) {
+                mark_dev_own_effects_stopped_locked(dev);
+                char cbuf[160];
+                std::snprintf(cbuf, sizeof(cbuf), "[DINPUT_HOOK] SetCooperativeLevel dev=0x%p flags=0x%lX hr=0x%08X",
+                              reinterpret_cast<void*>(dev), static_cast<unsigned long>(flags), static_cast<unsigned int>(hr));
+                log_file_line(cbuf, true);
+            }
+        }
+        LeaveCriticalSection(&g_diCs);
+    }
+    return hr;
 }
 
 HRESULT STDMETHODCALLTYPE hkDevPoll(IDirectInputDevice8W* dev) {
@@ -1378,16 +1641,17 @@ HRESULT STDMETHODCALLTYPE hkDevPoll(IDirectInputDevice8W* dev) {
     if (!in_our_di_call() && !g_stopDi.load(std::memory_order_acquire)) {
         bool acquiredOk = SUCCEEDED(hr);
         if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED) {
-            bool isWheel = false;
+            bool canAutoAcquire = false;
             if (g_diCsReady.load(std::memory_order_acquire)) {
                 EnterCriticalSection(&g_diCs);
                 if (TrackedDevice* td = find_device_locked(dev)) {
                     td->isAcquired = false;
-                    isWheel = td->hasFfbCaps || td->isWheel;
+                    bool isWheel = td->hasFfbCaps || td->isWheel;
+                    canAutoAcquire = isWheel && (!td->createdAfterHook || td->everAcquiredByGame);
                 }
                 LeaveCriticalSection(&g_diCs);
             }
-            if (isWheel && oDevAcquire) {
+            if (canAutoAcquire && oDevAcquire) {
                 HRESULT hrAcq = E_FAIL;
                 {
                     ScopedDiCall diGuard;
@@ -1398,6 +1662,7 @@ HRESULT STDMETHODCALLTYPE hkDevPoll(IDirectInputDevice8W* dev) {
                     if (g_diCsReady.load(std::memory_order_acquire)) {
                         EnterCriticalSection(&g_diCs);
                         if (TrackedDevice* td = find_device_locked(dev)) td->isAcquired = true;
+                        if (hrAcq == DI_OK) mark_dev_own_effects_stopped_locked(dev);
                         LeaveCriticalSection(&g_diCs);
                     }
                     if (hrAcq == DI_OK) {
@@ -1550,8 +1815,8 @@ HRESULT STDMETHODCALLTYPE hkDevGetDeviceData(IDirectInputDevice8W* dev, DWORD cb
             }
             return hr;
         }
-        if (pdwInOut && *pdwInOut > 0 && (flags & DIGDD_PEEK) == 0) {
-            inspect_device_data(dev, cbObj, rgdod, *pdwInOut);
+        if (pdwInOut && *pdwInOut > 0 && rgdod) {
+            inspect_device_data(dev, cbObj, rgdod, *pdwInOut, flags);
         }
         void* targetDev = g_tel.active_seq_down_dev.load(std::memory_order_relaxed);
         bool devMatches = (targetDev == nullptr || targetDev == dev);
@@ -1610,11 +1875,12 @@ HRESULT STDMETHODCALLTYPE hkDevCreateEffect(IDirectInputDevice8W* dev, REFGUID r
         DWORD cAx  = lpeff ? lpeff->cAxes : 0;
         DWORD ax0  = (lpeff && lpeff->rgdwAxes && cAx > 0) ? lpeff->rgdwAxes[0] : 0;
         LONG  dir0 = (lpeff && lpeff->rglDirection && cAx > 0) ? lpeff->rglDirection[0] : 0;
-        char buf[192];
+        char buf[208];
         std::snprintf(buf, sizeof(buf),
-                      "[DINPUT_HOOK] CreateEffect captured (isCF=%d flags=0x%lX cAxes=%lu ax0=0x%lX dir0=%ld totalEffects=%zu)",
-                      ce.isConstForce ? 1 : 0, static_cast<unsigned long>(fl), static_cast<unsigned long>(cAx),
-                      static_cast<unsigned long>(ax0), static_cast<long>(dir0), totalEff);
+                      "[DINPUT_HOOK] CreateEffect captured (dev=0x%p isCF=%d flags=0x%lX cAxes=%lu ax0=0x%lX dir0=%ld totalEffects=%zu)",
+                      reinterpret_cast<void*>(dev), ce.isConstForce ? 1 : 0, static_cast<unsigned long>(fl),
+                      static_cast<unsigned long>(cAx), static_cast<unsigned long>(ax0),
+                      static_cast<long>(dir0), totalEff);
         log_file_line(buf, true);
     }
     return hr;
@@ -1672,25 +1938,31 @@ void hook_device_vtable(IDirectInputDevice8W* dev) {
     g_vDevCrEff  = vt[18];
     g_vDevPoll   = vt[25];
 
-    MH_CreateHook(g_vDevRel,    reinterpret_cast<void*>(&hkDevRelease),        reinterpret_cast<void**>(&oDevRelease));
-    MH_CreateHook(g_vDevAcq,    reinterpret_cast<void*>(&hkDevAcquire),        reinterpret_cast<void**>(&oDevAcquire));
-    MH_CreateHook(g_vDevUnacq,  reinterpret_cast<void*>(&hkDevUnacquire),      reinterpret_cast<void**>(&oDevUnacquire));
-    MH_CreateHook(g_vDevState,  reinterpret_cast<void*>(&hkDevGetDeviceState), reinterpret_cast<void**>(&oDevGetDeviceState));
-    MH_CreateHook(g_vDevData,   reinterpret_cast<void*>(&hkDevGetDeviceData),  reinterpret_cast<void**>(&oDevGetDeviceData));
-    MH_CreateHook(g_vDevSetFmt, reinterpret_cast<void*>(&hkDevSetDataFormat),  reinterpret_cast<void**>(&oDevSetDataFormat));
-    MH_CreateHook(g_vDevCoop,   reinterpret_cast<void*>(&hkDevSetCoopLevel),   reinterpret_cast<void**>(&oDevSetCoopLevel));
-    MH_CreateHook(g_vDevCrEff,  reinterpret_cast<void*>(&hkDevCreateEffect),   reinterpret_cast<void**>(&oDevCreateEffect));
-    MH_CreateHook(g_vDevPoll,   reinterpret_cast<void*>(&hkDevPoll),           reinterpret_cast<void**>(&oDevPoll));
+    auto hook_dev = [](void* target, void* detour, void** orig, const char* name) {
+        MH_STATUS st = MH_CreateHook(target, detour, orig);
+        if (st == MH_OK || st == MH_ERROR_ALREADY_CREATED) {
+            MH_STATUS en = MH_EnableHook(target);
+            if (en != MH_OK && en != MH_ERROR_ENABLED) {
+                char eb[112];
+                std::snprintf(eb, sizeof(eb), "[DINPUT_HOOK] WARN: %s enable failed (%d)", name, static_cast<int>(en));
+                log_file_line(eb, true);
+            }
+        } else {
+            char eb[112];
+            std::snprintf(eb, sizeof(eb), "[DINPUT_HOOK] WARN: %s create failed (%d)", name, static_cast<int>(st));
+            log_file_line(eb, true);
+        }
+    };
 
-    MH_EnableHook(g_vDevRel);
-    MH_EnableHook(g_vDevAcq);
-    MH_EnableHook(g_vDevUnacq);
-    MH_EnableHook(g_vDevState);
-    MH_EnableHook(g_vDevData);
-    MH_EnableHook(g_vDevSetFmt);
-    MH_EnableHook(g_vDevCoop);
-    MH_EnableHook(g_vDevCrEff);
-    MH_EnableHook(g_vDevPoll);
+    hook_dev(g_vDevRel,    reinterpret_cast<void*>(&hkDevRelease),        reinterpret_cast<void**>(&oDevRelease),        "DevRelease");
+    hook_dev(g_vDevAcq,    reinterpret_cast<void*>(&hkDevAcquire),        reinterpret_cast<void**>(&oDevAcquire),        "DevAcquire");
+    hook_dev(g_vDevUnacq,  reinterpret_cast<void*>(&hkDevUnacquire),      reinterpret_cast<void**>(&oDevUnacquire),      "DevUnacquire");
+    hook_dev(g_vDevState,  reinterpret_cast<void*>(&hkDevGetDeviceState), reinterpret_cast<void**>(&oDevGetDeviceState), "DevGetDeviceState");
+    hook_dev(g_vDevData,   reinterpret_cast<void*>(&hkDevGetDeviceData),  reinterpret_cast<void**>(&oDevGetDeviceData),  "DevGetDeviceData");
+    hook_dev(g_vDevSetFmt, reinterpret_cast<void*>(&hkDevSetDataFormat),  reinterpret_cast<void**>(&oDevSetDataFormat),  "DevSetDataFormat");
+    hook_dev(g_vDevCoop,   reinterpret_cast<void*>(&hkDevSetCoopLevel),   reinterpret_cast<void**>(&oDevSetCoopLevel),   "DevSetCoopLevel");
+    hook_dev(g_vDevCrEff,  reinterpret_cast<void*>(&hkDevCreateEffect),   reinterpret_cast<void**>(&oDevCreateEffect),   "DevCreateEffect");
+    hook_dev(g_vDevPoll,   reinterpret_cast<void*>(&hkDevPoll),           reinterpret_cast<void**>(&oDevPoll),           "DevPoll");
 
     g_diDevVtableHooked.store(true, std::memory_order_release);
     log_file_line("[DINPUT_HOOK] IDirectInputDevice8 vtable hooks active", true);
@@ -1736,11 +2008,12 @@ HRESULT STDMETHODCALLTYPE hkDICreateDevice(IDirectInput8W* di, REFGUID rguid, LP
                     for (const auto& d : g_devices) if (d.dev == *lplpDev) exists = true;
                     if (!exists) {
                         TrackedDevice td{};
-                        td.dev          = *lplpDev;
-                        td.devType      = devType;
-                        td.isDrivingDev = (devType == DI8DEVTYPE_DRIVING);
-                        td.hasFfbCaps   = hasFfb;
-                        td.isWheel      = hasFfb;
+                        td.dev              = *lplpDev;
+                        td.devType          = devType;
+                        td.isDrivingDev     = (devType == DI8DEVTYPE_DRIVING);
+                        td.hasFfbCaps       = hasFfb;
+                        td.isWheel          = hasFfb;
+                        td.createdAfterHook = true;
                         g_devices.push_back(td);
                         addedNew = true;
                     }
@@ -1773,6 +2046,42 @@ HRESULT WINAPI hkDirectInput8Create(HINSTANCE hinst, DWORD dwVersion, REFIID rii
         }
     }
     return hr;
+}
+
+DWORD WINAPI ffb_worker_thread(LPVOID) {
+    timeBeginPeriod(1);
+    typedef HANDLE (WINAPI* CreateWaitableTimerExWFn)(LPSECURITY_ATTRIBUTES, LPCWSTR, DWORD, DWORD);
+    auto pCreateTimerEx = reinterpret_cast<CreateWaitableTimerExWFn>(
+        GetProcAddress(GetModuleHandleA("kernel32.dll"), "CreateWaitableTimerExW"));
+    HANDLE hTimer = nullptr;
+    if (pCreateTimerEx) {
+        hTimer = pCreateTimerEx(nullptr, nullptr, 0x00000002u, TIMER_ALL_ACCESS); // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+    }
+    if (!hTimer) {
+        hTimer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    }
+
+    while (!g_stopDi.load(std::memory_order_acquire)) {
+        IDirectInputDevice8W* dev = g_activeWheelDev.load(std::memory_order_acquire);
+        bool active = dev && should_override_ffb() && !g_tel.paused.load(std::memory_order_relaxed);
+        if (active) {
+            send_pure_ffb_on_input_thread(dev, true);
+        }
+        if (hTimer) {
+            LARGE_INTEGER due{};
+            due.QuadPart = active ? -15000LL : -80000LL; // 1.5 ms target sleep (~450-500 Hz with 1.65ms QPC gate), 8.0 ms idle
+            if (SetWaitableTimer(hTimer, &due, 0, nullptr, nullptr, FALSE)) {
+                WaitForSingleObject(hTimer, 15);
+            } else {
+                Sleep(active ? 1 : 8);
+            }
+        } else {
+            Sleep(active ? 1 : 8);
+        }
+    }
+    if (hTimer) CloseHandle(hTimer);
+    timeEndPeriod(1);
+    return 0;
 }
 
 } // namespace
@@ -1808,6 +2117,13 @@ void ffb_dinput_early_init() {
     } else {
         plugin_log(SCS_LOG_TYPE_warning, "[DINPUT_HOOK] Failed to hook DirectInput8Create");
     }
+
+    if (!g_ffbThread) {
+        g_ffbThread = CreateThread(nullptr, 0, ffb_worker_thread, nullptr, 0, nullptr);
+        if (g_ffbThread) {
+            SetThreadPriority(g_ffbThread, THREAD_PRIORITY_TIME_CRITICAL);
+        }
+    }
 }
 
 void ffb_dinput_on_vehicle_change(bool isTruck) {
@@ -1836,6 +2152,12 @@ void ffb_dinput_set_target_force(float normForce, float satPart, float bumpPart,
 
 void ffb_dinput_shutdown() {
     g_stopDi.store(true, std::memory_order_release);
+    g_activeWheelDev.store(nullptr, std::memory_order_release);
+    if (g_ffbThread) {
+        WaitForSingleObject(g_ffbThread, 1500);
+        CloseHandle(g_ffbThread);
+        g_ffbThread = nullptr;
+    }
 
     // Pause detours first (keeping trampolines valid for oEff* restoration), then drain in-flight DI calls
     void* hooks[] = {

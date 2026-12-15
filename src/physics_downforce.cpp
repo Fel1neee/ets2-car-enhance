@@ -43,6 +43,9 @@ size_t            g_wheelsOff     = 0;
 size_t            g_suspOff       = 0;
 size_t            g_poweredArrOff = 0x520;
 size_t            g_angVelArrOff  = 0x5F0;
+size_t            g_subObjOff     = 0x150; // *(vehicle + 0x150) internal chassis/wheel state object
+size_t            g_angVelSubOff  = 0x168; // subObj + 0x168 TArray<float> angular velocity (rad/s)
+bool              g_subAngFound   = false;
 size_t            g_throttleOff   = 0; // dynamically verified against g_tel.throttle before writing!
 bool              g_throttleVerified = false;
 int               g_throttleHits     = 0;
@@ -83,9 +86,10 @@ uint8_t      g_playerValidSusp[16]{};
 void*        g_playerBumpVeh = nullptr;
 float        g_playerStepBump = 0.0f;
 
-// Runtime verification of g_angVelArrOff against g_tel.wheel_ang_vel[0] * 2pi
+// Runtime verification of *(vehicle + g_subObjOff) + g_angVelSubOff against g_tel.wheel_ang_vel[0] * 2pi
 int          g_angVelMatchStreak = 0;
 bool         g_angVelVerified    = false;
+float        g_angVelSign        = 1.0f; // +1 if mem and SCS wheel_ang_vel share sign forward, -1 if inverted
 
 inline float clamp_f(float v, float lo, float hi) {
     return (v < lo) ? lo : ((v > hi) ? hi : v);
@@ -299,6 +303,46 @@ void* find_truck_step() {
                     break;
                 }
             }
+
+            // Locate sub-object (+0x150) & wheel_ang_vel TArray (+0x168 inside sub-object) in BaseVehicleDrivetrainStep:
+            // 48 8b 8f <subImm> 48 8b d3 e8 <rel32> -> inside subfn: 48 8d 8f <avImm> 48 3b 71 10
+            for (size_t m = 0x300; m + 16 < 0xB00; ++m) {
+                if (drvFn[m] == 0x48 && drvFn[m + 1] == 0x8B && drvFn[m + 2] == 0x8F &&
+                    drvFn[m + 7] == 0x48 && drvFn[m + 8] == 0x8B && drvFn[m + 9] == 0xD3 &&
+                    drvFn[m + 10] == 0xE8)
+                {
+                    int32_t subImm = 0;
+                    std::memcpy(&subImm, drvFn + m + 3, sizeof(subImm));
+                    int32_t relSub = 0;
+                    std::memcpy(&relSub, drvFn + m + 11, sizeof(relSub));
+                    int64_t subFnOff = targetOff + static_cast<int64_t>(m) + 15 + relSub;
+                    if (subImm >= 0x80 && subImm <= 0x400 && subFnOff >= 0 && static_cast<size_t>(subFnOff) + 0xC0 < textSize) {
+                        const uint8_t* subfn = text + subFnOff;
+                        for (size_t s = 0; s + 32 < 0xC0; ++s) {
+                            if (subfn[s] == 0x48 && subfn[s + 1] == 0x8D && subfn[s + 2] == 0x8F) {
+                                int32_t avImm = 0;
+                                std::memcpy(&avImm, subfn + s + 3, sizeof(avImm));
+                                if (avImm >= 0x80 && avImm <= 0x400) {
+                                    bool hasCmp10 = false;
+                                    for (size_t c = s + 7; c <= s + 28 && c + 3 < 0xC0; ++c) {
+                                        if (subfn[c] == 0x48 && subfn[c + 1] == 0x3B && (subfn[c + 2] & 0xC7) == 0x41 && subfn[c + 3] == 0x10) {
+                                            hasCmp10 = true;
+                                            break;
+                                        }
+                                    }
+                                    if (hasCmp10) {
+                                        g_subObjOff    = static_cast<size_t>(subImm);
+                                        g_angVelSubOff = static_cast<size_t>(avImm);
+                                        g_subAngFound  = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (g_subAngFound) break;
+                    }
+                }
+            }
         }
     }
     return (hits == 1) ? found : nullptr;
@@ -420,7 +464,20 @@ float compute_slipstream_factor(void* playerVeh, const PrismSectorPos& ownPos, f
     return 0.0f;
 }
 
-// Shared pointer guard before reading/mutating dynamically resolved float[N] arrays inside BaseVehicle
+// Shared pointer guards before reading/mutating dynamically resolved structs and float[N] arrays inside BaseVehicle
+static bool is_readable_ptr_range(uintptr_t ptrVal, size_t byteSize) {
+    if (ptrVal < 0x10000ULL || (ptrVal & 7ULL) != 0ULL) return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<LPCVOID>(ptrVal), &mbi, sizeof(mbi)) == 0) return false;
+    if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) return false;
+    constexpr DWORD kReadMask = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                                PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    if ((mbi.Protect & kReadMask) == 0) return false;
+    uintptr_t endAddr = ptrVal + static_cast<uintptr_t>(byteSize);
+    uintptr_t regEnd  = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    return endAddr > ptrVal && endAddr <= regEnd;
+}
+
 static bool is_writable_float_array(uintptr_t ptrVal, uint64_t count) {
     if (ptrVal < 0x10000ULL || (ptrVal & 3ULL) != 0ULL) return false;
     MEMORY_BASIC_INFORMATION mbi{};
@@ -679,14 +736,14 @@ void __fastcall hkTruckStep(void* vehicle) {
     g_tel.dbg_launch_active.store(launchAct, std::memory_order_relaxed);
     g_tel.dbg_revmatch_active.store(revAct, std::memory_order_relaxed);
 
-    // 2b. RAII Native Brake Zeroing (smooth handoff 2.0..4.5 km/h for hill-hold/creep; 0% native wheel brake >=4.5 km/h!)
+    // 2b. RAII Native Brake Zeroing (smooth handoff 0.7..1.5 km/h for hill-hold; 100% plugin brake solver >=1.5 km/h!)
     // Zero wheel_max_brake_torque (+0x5c8) instead of effective_brake (+0x730) so DriveCtrl/Automatic keep knowing pedal state
     // and disengage idle anti-stall thrust instead of fighting 0.35G against braking in 1st/reverse gear.
     if (g_brakeVerified && knownPlayer == vehicle && !ui_menu::g_ui.menu_open &&
         !g_tel.has_trailer.load(std::memory_order_relaxed) && !g_tel.parking_brake.load(std::memory_order_relaxed))
     {
         float spdKmhNow = std::fabs(g_tel.speed_mps.load(std::memory_order_relaxed)) * 3.6f;
-        float nativeBlend = clamp_f((4.5f - spdKmhNow) / 2.5f, 0.0f, 1.0f);
+        float nativeBlend = clamp_f((1.5f - spdKmhNow) / 0.8f, 0.0f, 1.0f);
         if (nativeBlend < 0.999f) {
             if (g_wheelBrkMaxOff != 0) {
                 uintptr_t wbmPtr = *reinterpret_cast<uintptr_t*>(vbytes + g_wheelBrkMaxOff + 0x08);
@@ -1178,29 +1235,38 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
     if (!g_loggedFirst.exchange(true, std::memory_order_relaxed)) {
         char buf[224];
         std::snprintf(buf, sizeof(buf),
-            "[ets2_car_enhance] v3.2 first tick: veh=0x%p wheels=%u m088=%.4f m090=%.4f m*inv=%.4f dt=%.4f",
+            "[ets2_car_enhance] v3.2+ (4W+1kmh) first tick: veh=0x%p wheels=%u m088=%.4f m090=%.4f m*inv=%.4f dt=%.4f",
             vehicle, wheelCount, m088, m090, m088 * m090, dt);
         plugin_log(SCS_LOG_TYPE_message, buf);
     }
     g_tel.dbg_ticks.fetch_add(1, std::memory_order_relaxed);
     g_tel.dbg_raw_mass.store(mass, std::memory_order_relaxed);
 
-    // Inertial G-force (3.8x scaled for HUD, divided by 3.80 for true physical G)
+    // Inertial G-force (3.8x scaled for HUD, divided by 3.80 for true physical G) + transient collision/curb impulse
     static Vec3  s_prevLinVel{0.0f, 0.0f, 0.0f};
     static bool  s_hasPrevVel  = false;
     static float s_gLatSmooth  = 0.0f;
     static float s_gLatFfb     = 0.0f;
     static float s_gLongSmooth = 0.0f;
+    float        rawImpactLatMps2  = 0.0f;
+    float        rawImpactLongMps2 = 0.0f;
+    float        rawImpactVertMps2 = 0.0f;
     if (doResetState) { s_hasPrevVel = false; s_gLatSmooth = 0.0f; s_gLatFfb = 0.0f; s_gLongSmooth = 0.0f; }
     if (s_hasPrevVel && dt > 0.001f) {
         float ax = (linVel.x - s_prevLinVel.x) / dt;
+        float ay = (linVel.y - s_prevLinVel.y) / dt;
         float az = (linVel.z - s_prevLinVel.z) / dt;
-        float rawGLong = (-(ax * fwdX + az * fwdZ) / 9.81f) * 3.80f;
-        float rawGLat  = (-(ax * rightX + az * rightZ) / 9.81f) * 3.80f;
+        float axFwd  = ax * fwdX + az * fwdZ;
+        float axSide = ax * rightX + az * rightZ;
+        rawImpactLongMps2 = axFwd;
+        rawImpactLatMps2  = axSide;
+        rawImpactVertMps2 = ay;
+        float rawGLong = (-axFwd / 9.81f) * 3.80f;
+        float rawGLat  = (-axSide / 9.81f) * 3.80f;
         rawGLong = clamp_f(rawGLong, -2.5f * 3.8f, 2.5f * 3.8f);
         rawGLat  = clamp_f(rawGLat,  -2.5f * 3.8f, 2.5f * 3.8f);
         float gAlpha = clamp_f(dt * 14.0f, 0.0f, 1.0f);
-        float fAlpha = clamp_f(dt / (0.014f + dt), 0.0f, 1.0f); // 14ms minimal spike smoothing (no 68ms phase-lag pendulum!)
+        float fAlpha = clamp_f(dt / (0.024f + dt), 0.0f, 1.0f); // 24ms smooth cornering G for FFB (kills substep jitter without mush)
         s_gLongSmooth += (rawGLong - s_gLongSmooth) * gAlpha;
         s_gLatSmooth  += (rawGLat  - s_gLatSmooth)  * gAlpha;
         s_gLatFfb     += (rawGLat  - s_gLatFfb)     * fAlpha;
@@ -1252,21 +1318,56 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
         wheelSuspM[c]   = g_tel.wheel_susp_deflect[wi].load(std::memory_order_relaxed);
     }
 
-    // Scan & verify vehicle wheel angular velocity float[4] array (rad/s) against SCS wheel_ang_vel
-    auto is_readable_float_array = [](uintptr_t ptrVal, uint64_t count) -> bool {
-        return is_writable_float_array(ptrVal, count);
+    // Resolve & verify internal wheel_ang_vel float[4] array (rad/s):
+    // Real engine path: *(vehicle + g_subObjOff [0x150]) + g_angVelSubOff [0x168] (TArray<float> rad/s)
+    auto read_angvel_tarray = [&](const uint8_t* objBase, size_t arrOff, float*& outArr) -> bool {
+        uint64_t cnt = *reinterpret_cast<const uint64_t*>(objBase + arrOff + 0x10);
+        if (cnt != wheelCount || wheelCount != 4) return false;
+        uintptr_t ptrVal = *reinterpret_cast<const uintptr_t*>(objBase + arrOff + 0x08);
+        if (!is_writable_float_array(ptrVal, cnt)) return false;
+        outArr = reinterpret_cast<float*>(ptrVal);
+        return true;
     };
 
     static void*     s_angScanVeh      = nullptr;
     static int       s_angScanAttempts = 0;
+    static int       s_angHintMiss     = 0;
     static ULONGLONG s_lastAngScanMs   = 0;
     if (s_angScanVeh != vehicle) {
         s_angScanVeh      = vehicle;
         s_angScanAttempts = 0;
+        s_angHintMiss     = 0;
         s_lastAngScanMs   = 0;
     }
 
-    if (!g_angVelVerified && s_angScanAttempts < 10 && wheelCount == 4 && speedKmh > 25.0f) {
+    float* rawAngArr = nullptr;
+    if (g_subObjOff != 0 && g_angVelSubOff != 0) {
+        uintptr_t subPtr = *reinterpret_cast<const uintptr_t*>(vbytes + g_subObjOff);
+        if (is_readable_ptr_range(subPtr, g_angVelSubOff + 0x20)) {
+            read_angvel_tarray(reinterpret_cast<const uint8_t*>(subPtr), g_angVelSubOff, rawAngArr);
+        }
+    }
+
+    if (rawAngArr && !g_angVelVerified && !g_subAngFound && speedKmh > 3.0f) {
+        bool anyMismatch = false;
+        for (int c = 0; c < 4; ++c) {
+            float scsR = std::fabs(wheelAngRadS[c]);
+            float memR = std::fabs(rawAngArr[cornerIdx[c]]);
+            if (scsR > 1.5f && (!std::isfinite(memR) || std::fabs(memR - scsR) > scsR * 0.14f)) {
+                anyMismatch = true;
+                break;
+            }
+        }
+        if (anyMismatch && ++s_angHintMiss >= 5) {
+            // Default 0x150->0x168 matched an unrelated float[4]; clear hint so fallback scan runs
+            g_subObjOff    = 0;
+            g_angVelSubOff = 0;
+            rawAngArr      = nullptr;
+        }
+    }
+
+    // Fallback runtime scan across sub-objects (+0x100..0x280 -> +0x100..0x240) if static hints didn't hit
+    if (!g_angVelVerified && !rawAngArr && s_angScanAttempts < 10 && wheelCount == 4 && speedKmh > 3.0f) {
         ULONGLONG nowScanMs = GetTickCount64();
         if (s_lastAngScanMs == 0 || (nowScanMs - s_lastAngScanMs) >= 1000ULL) {
             float minScsR = 9999.0f;
@@ -1274,47 +1375,52 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
                 float r = std::fabs(wheelAngRadS[c]);
                 if (r < minScsR) minScsR = r;
             }
-            if (minScsR > 7.0f) {
+            if (minScsR > 1.5f) {
                 ++s_angScanAttempts;
                 s_lastAngScanMs = nowScanMs;
-                size_t matchedOff = 0;
                 float bestErr = 1e9f;
+                size_t bestSub = 0, bestArr = 0;
                 float matchedMem[4] = {};
-                for (size_t candOff = 0x480; candOff <= 0x800; candOff += 0x08) {
-                    uint64_t cnt = *reinterpret_cast<const uint64_t*>(vbytes + candOff + 0x10);
-                    if (cnt != wheelCount) continue;
-                    uintptr_t ptrVal = *reinterpret_cast<const uintptr_t*>(vbytes + candOff + 0x08);
-                    if (!is_readable_float_array(ptrVal, cnt)) continue;
-                    const float* candArr = reinterpret_cast<const float*>(ptrVal);
-                    bool allMatch = true;
-                    float errSum = 0.0f;
-                    for (int c = 0; c < 4; ++c) {
-                        float scsR = std::fabs(wheelAngRadS[c]);
-                        float memR = std::fabs(candArr[cornerIdx[c]]);
-                        if (!std::isfinite(memR) || std::fabs(memR - scsR) > scsR * 0.12f) {
-                            allMatch = false;
-                            break;
+                for (size_t sOff = 0x100; sOff <= 0x280; sOff += 0x08) {
+                    uintptr_t subPtr = *reinterpret_cast<const uintptr_t*>(vbytes + sOff);
+                    if (!is_readable_ptr_range(subPtr, 0x260)) continue;
+                    const uint8_t* subBytes = reinterpret_cast<const uint8_t*>(subPtr);
+                    for (size_t aOff = 0x100; aOff <= 0x240; aOff += 0x08) {
+                        float* candArr = nullptr;
+                        if (!read_angvel_tarray(subBytes, aOff, candArr)) continue;
+                        bool allMatch = true;
+                        float errSum = 0.0f;
+                        for (int c = 0; c < 4; ++c) {
+                            float scsR = std::fabs(wheelAngRadS[c]);
+                            float memR = std::fabs(candArr[cornerIdx[c]]);
+                            if (!std::isfinite(memR) || std::fabs(memR - scsR) > scsR * 0.14f) {
+                                allMatch = false;
+                                break;
+                            }
+                            errSum += std::fabs(memR - scsR);
                         }
-                        errSum += std::fabs(memR - scsR);
-                    }
-                    if (allMatch && errSum < bestErr) {
-                        bestErr = errSum;
-                        matchedOff = candOff;
-                        for (int c = 0; c < 4; ++c) matchedMem[c] = candArr[cornerIdx[c]];
+                        if (allMatch && errSum < bestErr) {
+                            bestErr = errSum;
+                            bestSub = sOff;
+                            bestArr = aOff;
+                            rawAngArr = candArr;
+                            for (int c = 0; c < 4; ++c) matchedMem[c] = candArr[cornerIdx[c]];
+                        }
                     }
                 }
-                if (matchedOff != 0) {
-                    g_angVelArrOff = matchedOff;
+                if (bestSub != 0) {
+                    g_subObjOff    = bestSub;
+                    g_angVelSubOff = bestArr;
                     char pb[224];
                     std::snprintf(pb, sizeof(pb),
-                        "[DIFF_SCAN] Matched wheel_ang_vel off=+0x%zX mem=(%.2f,%.2f,%.2f,%.2f) scsRad=(%.2f,%.2f,%.2f,%.2f)",
-                        g_angVelArrOff, matchedMem[0], matchedMem[1], matchedMem[2], matchedMem[3],
+                        "[DIFF_SCAN] Matched sub+0x%zX->+0x%zX mem=(%.2f,%.2f,%.2f,%.2f) scsRad=(%.2f,%.2f,%.2f,%.2f)",
+                        g_subObjOff, g_angVelSubOff, matchedMem[0], matchedMem[1], matchedMem[2], matchedMem[3],
                         wheelAngRadS[0], wheelAngRadS[1], wheelAngRadS[2], wheelAngRadS[3]);
                     log_file_line(pb, true);
                 } else if (s_angScanAttempts == 1 || s_angScanAttempts == 10) {
                     char pb[160];
                     std::snprintf(pb, sizeof(pb),
-                        "[DIFF_SCAN] Attempt %d/10: no 4-wheel angVel in 0x480..0x800 (scsRad=%.2f,%.2f,%.2f,%.2f)",
+                        "[DIFF_SCAN] Attempt %d/10: no 4-wheel angVel in sub+0x100..0x280 (scsRad=%.2f,%.2f,%.2f,%.2f)",
                         s_angScanAttempts, wheelAngRadS[0], wheelAngRadS[1], wheelAngRadS[2], wheelAngRadS[3]);
                     log_file_line(pb, true);
                 }
@@ -1322,39 +1428,31 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
         }
     }
 
-    float*   rawAngArr = nullptr;
-    uint64_t rawAngCnt = *reinterpret_cast<uint64_t*>(vbytes + g_angVelArrOff + 0x10);
-    uintptr_t rawAngPtrVal = (rawAngCnt == wheelCount && wheelCount == 4)
-                           ? *reinterpret_cast<uintptr_t*>(vbytes + g_angVelArrOff + 0x08)
-                           : 0;
-    float*   angPtr    = is_readable_float_array(rawAngPtrVal, rawAngCnt)
-                       ? reinterpret_cast<float*>(rawAngPtrVal)
-                       : nullptr;
-    if (angPtr) {
-        rawAngArr = angPtr;
-        if (!g_angVelVerified && speedKmh > 15.0f) {
-            bool allOk = true;
-            for (int c = 0; c < 4; ++c) {
-                float scsR = std::fabs(wheelAngRadS[c]);
-                float memR = std::fabs(angPtr[cornerIdx[c]]);
-                if (scsR <= 5.0f || !std::isfinite(memR) || std::fabs(memR - scsR) > scsR * 0.12f) {
-                    allOk = false;
-                    break;
+    if (rawAngArr && !g_angVelVerified && speedKmh > 2.0f) {
+        bool allOk = true;
+        for (int c = 0; c < 4; ++c) {
+            float scsR = std::fabs(wheelAngRadS[c]);
+            float memR = std::fabs(rawAngArr[cornerIdx[c]]);
+            if (scsR <= 1.2f || !std::isfinite(memR) || std::fabs(memR - scsR) > scsR * 0.14f) {
+                allOk = false;
+                break;
+            }
+        }
+        if (allOk) {
+            if (++g_angVelMatchStreak >= 3) {
+                g_angVelVerified = true;
+                g_angVelSign = (rawAngArr[cornerIdx[0]] * wheelAngRadS[0] < 0.0f) ? -1.0f : 1.0f;
+                g_tel.dbg_angvel_hook_ok.store(true, std::memory_order_relaxed);
+                if (!g_loggedAngVel.exchange(true, std::memory_order_relaxed)) {
+                    char ab[144];
+                    std::snprintf(ab, sizeof(ab),
+                        "[DIFF] Verified internal wheel_ang_vel at sub+0x%zX->+0x%zX (rad/s, sign=%+.0f)",
+                        g_subObjOff, g_angVelSubOff, g_angVelSign);
+                    log_file_line(ab, true);
                 }
             }
-            if (allOk) {
-                if (++g_angVelMatchStreak >= 8) {
-                    g_angVelVerified = true;
-                    g_tel.dbg_angvel_hook_ok.store(true, std::memory_order_relaxed);
-                    if (!g_loggedAngVel.exchange(true, std::memory_order_relaxed)) {
-                        char ab[128];
-                        std::snprintf(ab, sizeof(ab), "[DIFF] Verified internal wheel_ang_vel array at +0x%zX (rad/s)", g_angVelArrOff);
-                        log_file_line(ab, true);
-                    }
-                }
-            } else {
-                g_angVelMatchStreak = 0;
-            }
+        } else {
+            g_angVelMatchStreak = 0;
         }
     }
 
@@ -1519,6 +1617,8 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
     SurfaceKind ffb_frontSurfKind = (surfKindArr[0] != SurfaceKind::Asphalt) ? surfKindArr[0] : surfKindArr[1];
 
     // Tire & Brake thermals (ALWAYS ON in v3.0)
+    static float s_prevBrkWorkG[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    if (doResetState) { for (int i = 0; i < 4; ++i) s_prevBrkWorkG[i] = 0.0f; }
     {
         float tireHeatMult = 1.0f, tireCoolMult = 1.0f;
         switch (cfg.tire_type) {
@@ -1538,24 +1638,31 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
 
         for (int i = 0; i < 4; ++i) {
             float extraSpin = 0.0f;
-            if (speedKmh > 12.0f && wheelGroundF[i] > 0.5f) {
+            if (speedKmh > 1.0f && wheelGroundF[i] > 0.5f) {
                 float dv = std::fabs(wheelLinMps[i] - vLong);
-                if (dv > 2.5f) extraSpin = clamp_f(dv, 0.0f, 20.0f) * 0.22f * tireHeatMult;
+                if (dv > 2.0f) extraSpin = clamp_f(dv, 0.0f, 22.0f) * 0.24f * tireHeatMult;
             }
             float cool = (s_tireTemp[i] - ambTemp) * (0.014f + 0.012f * speedRatio) * tireCoolMult * wetCool;
             s_tireTemp[i] = clamp_f(s_tireTemp[i] + ((baseHeat * wheelLoads[i] + extraSpin) - cool) * dt, 10.0f, 140.0f);
             g_tel.dbg_tire_temp[i].store(s_tireTemp[i], std::memory_order_relaxed);
         }
 
-        float brakeCoolMult  = (cfg.brake_type == 1) ? 1.18f : (cfg.brake_type == 2 ? 1.16f : (cfg.brake_type == 3 ? 1.24f : 1.0f));
-        float brakeHeatInput = (brake > 0.04f && speedKmh > 8.0f) ? (brake * (cfg.brake_force_pct * 0.01f) * speedKmh * 0.64f) : 0.0f;
-        float fBias = cfg.brake_bias_pct / 50.0f; // e.g. 62% -> 1.24 front, 0.76 rear
+        // Energy-driven rotor heating (P ~ F_brk * v ~ v^2 at high speed) using previous tick's realized per-wheel brake G
+        float brakeCoolMult = (cfg.brake_type == 1) ? 1.18f : (cfg.brake_type == 2 ? 1.16f : (cfg.brake_type == 3 ? 1.24f : 1.0f));
+        float fBias = cfg.brake_bias_pct / 50.0f;
         float rBias = (100.0f - cfg.brake_bias_pct) / 50.0f;
         float brakeBias[4] = { fBias, fBias, rBias, rBias };
         for (int i = 0; i < 4; ++i) {
+            float heatIn = 0.0f;
+            if (brake > 0.03f && speedKmh > 1.0f) {
+                float realizedG = (s_prevBrkWorkG[i] > 0.001f)
+                                ? s_prevBrkWorkG[i]
+                                : (brake * (cfg.brake_force_pct * 0.01f) * 0.45f * brakeBias[i]);
+                heatIn = realizedG * speedKmh * (0.85f + 0.65f * (speedKmh / 160.0f));
+            }
             float radEx   = (s_brakeTemp[i] > 320.0f) ? ((s_brakeTemp[i] - 320.0f) / 380.0f) : 0.0f;
             float airCool = ((s_brakeTemp[i] - ambTemp) * (0.010f + 0.036f * speedRatio) + (radEx * radEx) * 14.0f) * brakeCoolMult;
-            s_brakeTemp[i] = clamp_f(s_brakeTemp[i] + (brakeHeatInput * brakeBias[i] - airCool) * dt, 10.0f, 950.0f);
+            s_brakeTemp[i] = clamp_f(s_brakeTemp[i] + (heatIn - airCool) * dt, 10.0f, 950.0f);
             g_tel.dbg_brake_temp[i].store(s_brakeTemp[i], std::memory_order_relaxed);
         }
     }
@@ -1655,7 +1762,8 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
 
     float dbgReqG = 0.0f, dbgMaxTG = 0.0f, dbgKappa0 = 0.0f;
     float vAbs = std::fabs(vLong);
-    if (groundedWheels >= 1 && speedKmh >= 2.0f && brake > 0.02f && pluginBrkFrac > 0.01f) {
+    float realizedBrkCorner[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    if (groundedWheels >= 1 && speedKmh >= 0.7f && brake > 0.02f && pluginBrkFrac > 0.01f) {
         float gLatEst    = clamp_f(s_gLatSmooth / 3.80f, -1.5f, 1.5f);
         float gLongEst   = clamp_f(s_gLongSmooth / 3.80f, -1.2f, 1.5f);
         float staticF    = cfg.weight_front_pct * 0.01f;
@@ -1695,14 +1803,15 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
                 coldScale = 1.0f - 0.25f * clamp_f((130.0f - s_brakeTemp[c]) / 90.0f, 0.0f, 1.0f);
             }
 
+            float caliperMul = (cfg.brake_type == 0) ? 1.72f : ((cfg.brake_type == 1) ? 1.85f : ((cfg.brake_type == 2) ? 1.96f : 2.08f));
             float axleBias   = isFrontC ? (cfg.brake_bias_pct * 0.01f) : ((100.0f - cfg.brake_bias_pct) * 0.01f);
-            float reqG_c     = brake * brkForceMul * 1.90f * (axleBias * 0.5f) * fadeScale * coldScale;
+            float reqG_c     = brake * brkForceMul * caliperMul * (axleBias * 0.5f) * fadeScale * coldScale;
             float maxTireG_c = wheelGroundF[c] * cornerLoadNorm * (cfg.tire_grip * surfGrip[c] * tMult) * (1.0f + appliedG) * 1.04f;
             if (c == 0) { dbgReqG = reqG_c; dbgMaxTG = maxTireG_c; }
 
             if (s_wheelLin[c] > vAbs) s_wheelLin[c] = vAbs;
             if (cfg.abs_level > 0) {
-                if (reqG_c > maxTireG_c * 0.96f && maxTireG_c > 0.02f && speedKmh > 2.5f) {
+                if (reqG_c > maxTireG_c * 0.96f && maxTireG_c > 0.02f && speedKmh > 1.0f) {
                     absActive = true;
                     float targetW = vAbs * (1.0f - kappaTarget);
                     s_wheelLin[c] += (targetW - s_wheelLin[c]) * clamp_f(dt * 32.0f, 0.0f, 1.0f);
@@ -1727,14 +1836,19 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             float slideDrop = (kappa_c > 0.22f) ? (1.0f - 0.28f * clamp_f((kappa_c - 0.22f) / 0.65f, 0.0f, 1.0f)) : 1.0f;
             if (c == 0) dbgKappa0 = kappa_c;
             fxG[c] = std::fminf(reqG_c, maxTireG_c * slideDrop);
+            realizedBrkCorner[c] = fxG[c] * pluginBrkFrac;
 
             if (g_angVelVerified && rawAngArr && wheelGroundF[c] > 0.5f) {
                 float radC = clamp_f(g_tel.wheel_radius[cornerIdx[c]].load(std::memory_order_relaxed), 0.24f, 0.50f);
-                rawAngArr[cornerIdx[c]] = (vLong >= 0.0f ? 1.0f : -1.0f) * (s_wheelLin[c] / radC);
+                rawAngArr[cornerIdx[c]] = (vLong >= 0.0f ? 1.0f : -1.0f) * g_angVelSign * (s_wheelLin[c] / radC);
             }
         }
 
         totalBrkG_out = (fxG[0] + fxG[1] + fxG[2] + fxG[3]) * pluginBrkFrac;
+        if (vAbs < 0.8f && dt > 0.001f) {
+            float maxStopG = (vAbs / (9.81f * dt)) * 0.85f;
+            if (totalBrkG_out > maxStopG) totalBrkG_out = maxStopG;
+        }
         if (totalBrkG_out > 0.002f) {
             float brkDir = (vLong >= 0.0f) ? -1.0f : 1.0f;
             float brakeN = mass * 9.81f * totalBrkG_out;
@@ -1777,6 +1891,7 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             rBrkLongDemand = brkNorm * ((100.0f - cfg.brake_bias_pct) * 0.01f);
         }
     }
+    for (int c = 0; c < 4; ++c) s_prevBrkWorkG[c] = realizedBrkCorner[c];
 
     g_tel.dbg_esp_active.store(espActive, std::memory_order_relaxed);
     g_tel.dbg_abs_active.store(absActive, std::memory_order_relaxed);
@@ -1843,8 +1958,8 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
     bool shiftLockAct = (s_slTimer > 0.02f);
     g_tel.dbg_shiftlock_active.store(shiftLockAct, std::memory_order_relaxed);
 
-    // Track hydro-handbrake activation strictly when Drift Mode & Hydro Handbrake is enabled
-    bool hbActive = cfg.drift_mode && pBrake && speedKmh > 12.0f && groundedWheels >= 2;
+    // Track hydro-handbrake activation strictly when Drift Mode & Hydro Handbrake is enabled (active >= 1 km/h)
+    bool hbActive = cfg.drift_mode && pBrake && speedKmh > 1.0f && groundedWheels >= 2;
     g_tel.dbg_handbrake_active.store(hbActive, std::memory_order_relaxed);
 
     g_tel.active_seq_down_btn.store(cfg.seq_down_joy_btn, std::memory_order_relaxed);
@@ -1854,8 +1969,11 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
 
     float diffBiasNm = 0.0f;
 
-    if (groundedWheels >= 2 && speedKmh >= 12.0f && speedMps > 2.5f && vLong > -1.0f) {
-        float lowSpdRamp = clamp_f((speedKmh - 12.0f) / 10.0f, 0.0f, 1.0f);
+    // Engage full 4-wheel tire, Kamm-circle & diff solver right from 1.0 km/h (with low-speed launch boost under throttle)
+    if (groundedWheels >= 2 && speedKmh >= 1.0f && speedMps >= 0.27f && vLong >= 0.0f) {
+        float lowSpdRamp = clamp_f((speedKmh - 1.0f) / 3.5f, 0.0f, 1.0f);
+        float thrPre     = (throttle > 0.06f && brake < 0.15f && curGear > 0 && clutch < 0.55f) ? throttle : 0.0f;
+        float driveSpdRamp = std::fmaxf(lowSpdRamp, clamp_f((speedKmh - 0.8f) / 1.5f, 0.0f, 1.0f) * clamp_f(thrPre * 1.6f, 0.0f, 1.0f));
 
         // Tire geometry & width grip modifiers (staggered rear support!)
         float wFrontMult = clamp_f(1.0f + (cfg.tire_width_mm - 245.0f) * 0.0009f, 0.90f, 1.12f);
@@ -1877,13 +1995,13 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
 
         float deltaRad   = ffb_deltaRad;
 
-        float denom     = (vLong > 3.0f) ? vLong : 3.0f;
+        float denom     = (vLong > 2.0f) ? vLong : 2.0f; // clamps tiny vLong so 1-4 km/h never diverges
         float vLatFront = vLat - wy * a;
         float vLatRear  = vLat + wy * b;
         repFrontSlip    = clamp_f(std::atan2(vLatFront, denom) + deltaRad, -0.78f, 0.78f) * 57.29578f;
         repRearSlip     = clamp_f(std::atan2(vLatRear,  denom),            -0.78f, 0.78f) * 57.29578f;
 
-        auto compute_axle_grip = [&](float absAxleSlip, float axleTempC) -> float {
+        auto compute_corner_grip = [&](float absAxleSlip, float cornerTempC) -> float {
             float optLow = 60.0f, optHigh = 95.0f;
             if (cfg.tire_type == 0)      { optLow = 80.0f; optHigh = 105.0f; }
             else if (cfg.tire_type == 1) { optLow = 70.0f; optHigh = 100.0f; }
@@ -1891,11 +2009,11 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             else                         { optLow = 45.0f; optHigh = 90.0f;  }
 
             float tempMult = 1.0f;
-            if (axleTempC < optLow) {
-                float cold = clamp_f((optLow - axleTempC) / 35.0f, 0.0f, 1.0f);
+            if (cornerTempC < optLow) {
+                float cold = clamp_f((optLow - cornerTempC) / 35.0f, 0.0f, 1.0f);
                 tempMult = 1.0f - cold * (cfg.tire_type == 0 ? 0.16f : 0.08f);
-            } else if (axleTempC > optHigh) {
-                float hot = clamp_f((axleTempC - optHigh) / 25.0f, 0.0f, 1.0f);
+            } else if (cornerTempC > optHigh) {
+                float hot = clamp_f((cornerTempC - optHigh) / 25.0f, 0.0f, 1.0f);
                 tempMult = 1.0f - hot * (cfg.tire_type == 0 ? 0.22f : 0.12f);
             }
             // Drift tires (type 3) hold wider slip plateau cleanly
@@ -1910,11 +2028,6 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             return slipScale * tempMult;
         };
 
-        float fSurfAvg = 0.5f * (surfGrip[0] + surfGrip[1]);
-        float rSurfAvg = 0.5f * (surfGrip[2] + surfGrip[3]);
-        float fGripMat = compute_axle_grip(std::fabs(repFrontSlip), 0.5f * (s_tireTemp[0] + s_tireTemp[1])) * fSurfAvg * wFrontMult * radiusGrip;
-        float rGripMat = compute_axle_grip(std::fabs(repRearSlip),  0.5f * (s_tireTemp[2] + s_tireTemp[3])) * rSurfAvg * wRearMult * radiusGrip;
-
         // Asymmetric surface drag when one side clips gravel/grass shoulder!
         float leftSurf  = 0.5f * (surfGrip[0] + surfGrip[2]);
         float rightSurf = 0.5f * (surfGrip[1] + surfGrip[3]);
@@ -1928,28 +2041,15 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
 
         float frontWhlAvg = 0.5f * (wheelLinMps[0] + wheelLinMps[1]);
         float rearWhlAvg  = 0.5f * (wheelLinMps[2] + wheelLinMps[3]);
-        float frontGCnt   = 0.5f * (wheelGroundF[0] + wheelGroundF[1]);
-        float rearGCnt    = 0.5f * (wheelGroundF[2] + wheelGroundF[3]);
 
         float fLongDemand = fBrkLongDemand;
         float rLongDemand = rBrkLongDemand;
-
-        // Gear & RPM drive torque scaling (ONLY on forward gears gear > 0!)
-        float gearTorqueMult = 0.0f;
-        if (curGear == 1)      gearTorqueMult = 1.35f;
-        else if (curGear == 2) gearTorqueMult = 1.15f;
-        else if (curGear == 3) gearTorqueMult = 0.95f;
-        else if (curGear == 4) gearTorqueMult = 0.78f;
-        else if (curGear >= 5) gearTorqueMult = 0.62f;
-        if (rpmLim > 1000.0f && curRpm > 500.0f) {
-            gearTorqueMult *= (0.70f + 0.40f * clamp_f(curRpm / rpmLim, 0.25f, 1.0f));
-        }
 
         float fSpinBonus = clamp_f((frontWhlAvg - vLong - 0.8f) / 6.5f, 0.0f, 0.80f);
         float rSpinBonus = clamp_f((rearWhlAvg  - vLong - 0.8f) / 6.5f, 0.0f, 0.80f);
         ffb_fSpinBonus   = fSpinBonus;
 
-        // Sequential Downshift Protection: self-learn gear ratios & auto-capture shift-down key/button
+        // Sequential Downshift Protection + Gear-Ratio Learning (feeds both downshift guard & physical torque leverage)
         static float   s_gearRatio[13] = {};
         static int32_t s_dsPrevGear    = 0;
         if (doResetState) {
@@ -1957,7 +2057,7 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             s_dsPrevGear = curGear;
         }
         float driveWhlAvg = (activeDrive == DriveType::FWD) ? frontWhlAvg : rearWhlAvg;
-        if (curGear >= 1 && curGear <= 12 && clutch < 0.08f && vLong > 3.5f && curRpm > 900.0f &&
+        if (curGear >= 1 && curGear <= 12 && clutch < 0.08f && vLong > 1.5f && curRpm > 800.0f &&
             std::fabs(driveWhlAvg - vLong) < 1.2f)
         {
             float instRatio = curRpm / vLong;
@@ -1965,6 +2065,18 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
                 if (s_gearRatio[curGear] < 1.0f) s_gearRatio[curGear] = instRatio;
                 else s_gearRatio[curGear] += (instRatio - s_gearRatio[curGear]) * clamp_f(dt * 4.0f, 0.0f, 0.25f);
             }
+        }
+
+        // Physical Engine Torque Curve & Learned Gear Ratio Leverage (ONLY on forward gears gear > 0!)
+        float gearTorqueMult = 0.0f;
+        if (curGear >= 1) {
+            float fallbackG = 1.40f / std::pow(static_cast<float>(curGear), 0.48f);
+            float learnedG  = (curGear <= 12 && s_gearRatio[curGear] > 1.0f && s_gearRatio[1] > 1.0f)
+                            ? clamp_f((s_gearRatio[curGear] / s_gearRatio[1]) * 1.38f, 0.42f, 1.55f)
+                            : fallbackG;
+            float rpmFrac   = (rpmLim > 1000.0f && curRpm > 400.0f) ? clamp_f(curRpm / rpmLim, 0.12f, 1.0f) : 0.55f;
+            float torqueCurve = 0.68f + 0.42f * std::sin(clamp_f((rpmFrac - 0.10f) / 0.88f, 0.0f, 1.0f) * 2.65f);
+            gearTorqueMult  = learnedG * torqueCurve;
         }
         int effDownBtn = cfg.seq_down_joy_btn;
         int effDownDik = cfg.seq_down_dik;
@@ -2013,7 +2125,7 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
         // Strict Honest TC engine throttle cut (reacts promptly on wheelspin or slip excess, never brick-walled at 47%)
         float targetTcCap = 1.0f;
         if (cfg.assist_enabled && cfg.esp_level > 0 && !cfg.drift_mode && curGear > 0 &&
-            clutch < 0.70f && throttle > 0.08f && speedKmh > 10.0f)
+            clutch < 0.70f && throttle > 0.08f && speedKmh > 1.0f)
         {
             float lvlNorm = clamp_f(static_cast<float>(cfg.esp_level - 1) / 9.0f, 0.0f, 1.0f);
             float drvSlip = (activeDrive == DriveType::FWD)
@@ -2023,7 +2135,7 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             float slipThresh  = 1.60f - lvlNorm * 1.25f; // 1.60m/s (lvl1) -> 0.90m/s (lvl6) -> 0.35m/s (lvl10)
             float angleThresh = cfg.esp_allow_slip_deg;
             float spinEx  = (drvSlip > slipThresh) ? clamp_f((drvSlip - slipThresh) / (1.5f - 0.8f * lvlNorm), 0.0f, 1.0f) : 0.0f;
-            float slideEx = (absSlip > angleThresh && speedKmh > 15.0f) ? clamp_f((absSlip - angleThresh) / (3.8f - 1.8f * lvlNorm), 0.0f, 1.0f) : 0.0f;
+            float slideEx = (absSlip > angleThresh && speedKmh > 5.0f) ? clamp_f((absSlip - angleThresh) / (3.8f - 1.8f * lvlNorm), 0.0f, 1.0f) : 0.0f;
             float tcDemand = clamp_f(std::fmaxf(spinEx, slideEx * (0.55f + 0.45f * lvlNorm)), 0.0f, 1.0f);
             if (tcDemand > 0.02f) {
                 float floorCap = clamp_f(0.45f - lvlNorm * 0.40f, 0.05f, 0.45f);
@@ -2071,36 +2183,71 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             return x / (1.0f + 0.50f * std::fabs(x));
         };
 
+        // True 4-Corner Lateral Solver with Non-Linear Load Sensitivity (FL/FR/RL/RR)
         float loadBonus  = 1.0f + clamp_f(appliedG * 0.8f, 0.0f, 0.38f);
-        // Responsive real-time tire/Kamm/thermal/brake-understeer cornering dynamics
         float baseForceG = cfg.tire_grip * loadBonus * lowSpdRamp * 0.30f;
-        float fLoadMult  = std::pow(frontFrac * 2.0f, 0.85f) * frontGCnt;
-        float rLoadMult  = std::pow(rearFrac  * 2.0f, 0.85f) * rearGCnt;
 
-        float fFrontG = -slip_response(repFrontSlip) * baseForceG * fGripMat * fLatAvail * fLoadMult * 0.46f;
-        float fRearG  = -slip_response(repRearSlip)  * baseForceG * rGripMat * rLatAvail * rLoadMult * 0.54f;
+        // Centripetal lateral G shifts weight toward outside tires (+wy left turn -> +FR/+RR load; anti_roll stiffens transfer)
+        float latAcG     = clamp_f((vLong * wy) / 9.81f, -1.6f, 1.6f);
+        float rollWeight = clamp_f(0.24f + 0.16f * cfg.anti_roll, 0.14f, 0.48f);
+        float latXfer    = clamp_f(latAcG * rollWeight, -0.65f, 0.65f);
+        float lsCoeff    = (cfg.tire_type <= 1) ? 0.16f : 0.12f;
+
+        static float s_relFrontSlipDeg = 0.0f;
+        static float s_relRearSlipDeg  = 0.0f;
+        if (doResetState) {
+            s_relFrontSlipDeg = repFrontSlip;
+            s_relRearSlipDeg  = repRearSlip;
+        } else {
+            // Physical tire carcass relaxation length (~0.22 m) eliminates sub-frame lateral stiffness aliasing
+            float tauRel   = 0.22f / std::fmaxf(speedMps, 4.0f);
+            float relAlpha = clamp_f(dt / (tauRel + dt), 0.0f, 1.0f);
+            s_relFrontSlipDeg += (repFrontSlip - s_relFrontSlipDeg) * relAlpha;
+            s_relRearSlipDeg  += (repRearSlip  - s_relRearSlipDeg)  * relAlpha;
+        }
+
+        float fyCornerG[4] = {};
+        float gripCorner[4] = {};
+        for (int c = 0; c < 4; ++c) {
+            bool  isF = (c < 2);
+            bool  isR = (c == 1 || c == 3);
+            float axleBase = isF ? frontFrac : rearFrac;
+            float fzCorner = (0.5f * axleBase) * (1.0f + (isR ? latXfer : -latXfer)) * wheelGroundF[c];
+            float fzNorm   = clamp_f(fzCorner / 0.25f, 0.0f, 2.2f);
+            float loadEff  = (fzNorm > 0.001f)
+                           ? clamp_f(fzNorm * (1.0f - lsCoeff * (fzNorm - 1.0f)), 0.05f, 1.85f)
+                           : 0.0f;
+            float slipDegC = isF ? s_relFrontSlipDeg : s_relRearSlipDeg;
+            float gMatC    = compute_corner_grip(std::fabs(slipDegC), s_tireTemp[c])
+                           * surfGrip[c] * (isF ? wFrontMult : wRearMult) * radiusGrip;
+            gripCorner[c]  = gMatC * (isF ? fLatAvail : rLatAvail);
+            fyCornerG[c]   = -slip_response(slipDegC) * baseForceG * gripCorner[c]
+                           * (loadEff * 0.5f) * (isF ? 0.46f : 0.54f);
+        }
+
+        float fFrontG = fyCornerG[0] + fyCornerG[1];
+        float fRearG  = fyCornerG[2] + fyCornerG[3];
         fFrontG_out   = fFrontG;
 
         float netLatG = fFrontG + fRearG;
         float approxIyy = mass * 2.2f;
         float netYawAccel = (b * fRearG - a * fFrontG) * 9.81f * 0.85f;
 
-        // Kamm-Circle Rear/Front Lateral Traction Deficit under Throttle (counters ETS2's un-saturatable base truck tires!)
-        // Purely driven by throttle load + wheelspin + slip velocity (vLatRear/vLatFront) — ZERO effect going straight, ZERO steer-angle crutch!
-        if (thrDrive > 0.12f && brake < 0.15f) {
+        // Kamm-Circle Rear/Front Lateral Traction Deficit under Throttle (active >= 1 km/h under throttle!)
+        if (thrDrive > 0.10f && brake < 0.15f) {
             if (activeDrive == DriveType::RWD || activeDrive == DriveType::AWD) {
                 float rKammLoss = (1.0f - rLatAvail) * (0.28f + 0.52f * thrDrive) * gearTorqueMult
                                 * (activeDrive == DriveType::RWD ? 1.0f : 0.42f) / std::fmaxf(cfg.tire_grip, 0.50f);
-                float slideDirR = std::tanh(vLatRear / 1.8f); // 0 on straight, -> +-1 in rear slip/slide
-                float dFyRear   = slideDirR * clamp_f(rKammLoss, 0.0f, 0.58f) * lowSpdRamp;
+                float slideDirR = std::tanh(vLatRear / 1.8f);
+                float dFyRear   = slideDirR * clamp_f(rKammLoss, 0.0f, 0.58f) * driveSpdRamp;
                 netLatG        += dFyRear;
                 netYawAccel    += (b * dFyRear) * 9.81f * 0.85f;
                 if (std::fabs(dFyRear) > 0.08f) kammState = 5;
             }
             if (activeDrive == DriveType::FWD) {
                 float fKammLoss = (1.0f - fLatAvail) * (0.26f + 0.48f * thrDrive) * gearTorqueMult / std::fmaxf(cfg.tire_grip, 0.50f);
-                float slideDirF = std::tanh(vLatFront / 1.8f);
-                float dFyFront  = slideDirF * clamp_f(fKammLoss, 0.0f, 0.52f) * lowSpdRamp;
+                float slideDirF = std::tanh(repFrontSlip / 6.0f);
+                float dFyFront  = slideDirF * clamp_f(fKammLoss, 0.0f, 0.52f) * driveSpdRamp;
                 netLatG        += dFyFront;
                 netYawAccel    += (-a * dFyFront) * 9.81f * 0.85f;
                 if (std::fabs(dFyFront) > 0.08f) kammState = 4;
@@ -2108,37 +2255,41 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
         }
 
         // ---------------------------------------------------------------------
-        // DIFFERENTIAL MODEL (Open / 1.5-2way LSD / Welded) + 0x5F0 Momentum-Conserving Equalizer
-        // Distinct physical behavior for Open vs LSD vs Welded even when 0x5F0 angVel scan isn't matched!
+        // DIFFERENTIAL MODEL (Open / 1.5-2way LSD / Welded) + Real sub+0x150->+0x168 Wheel Equalizer
+        // Works down to 1 km/h under throttle so standing-start diff lock & wheelspin behave authentically!
         // ---------------------------------------------------------------------
         DiffType dType = static_cast<DiffType>(cfg.diff_type);
-        if (curGear > 0 && vLong > 1.0f && brake < 0.25f) {
+        if (curGear > 0 && vLong > 0.27f && brake < 0.25f) {
             float lockFactor = 0.0f;
             if (dType == DiffType::LSD) {
                 lockFactor = (cfg.lsd_lock_pct * 0.01f) * clamp_f(thrDrive + 0.25f, 0.0f, 1.0f);
             } else if (dType == DiffType::Welded) {
-                lockFactor = (speedKmh < 15.0f) ? 0.15f : 0.94f;
+                if (speedKmh < 15.0f) {
+                    // Parking unlock when coasting <15 km/h; locks up immediately as soon as you step on throttle!
+                    lockFactor = 0.22f + 0.72f * clamp_f((thrDrive - 0.10f) / 0.28f, 0.0f, 1.0f);
+                } else {
+                    lockFactor = 0.94f;
+                }
             }
 
             if (activeDrive == DriveType::RWD || activeDrive == DriveType::AWD) {
                 float awdRearScale = (activeDrive == DriveType::AWD) ? 0.55f : 1.0f;
                 if (dType == DiffType::Open) {
-                    // Open diff unloads inside wheel under cornering G -> softer exit drive, minimal rotation
-                    float insideUnload = clamp_f((std::fabs(s_gLatSmooth / 3.80f) - 0.28f) / 0.65f, 0.0f, 1.0f);
-                    diffBiasNm = -wy * 0.16f * thrDrive * insideUnload * lowSpdRamp * awdRearScale;
+                    float insideUnload = clamp_f((std::fabs(latAcG) - 0.22f) / 0.65f, 0.0f, 1.0f);
+                    diffBiasNm = -wy * 0.16f * thrDrive * insideUnload * driveSpdRamp * awdRearScale;
                     netYawAccel += diffBiasNm;
                 } else if (dType == DiffType::LSD && lockFactor > 0.10f) {
-                    // 1.5-2way LSD: coast lock stabilizes yaw snap; power-on lock drives outside rear -> crisp throttle rotation during slides!
                     float coastDamp = -wy * lockFactor * 0.20f * lowSpdRamp * awdRearScale;
                     float slideDirR = std::tanh(vLatRear / 1.5f);
-                    float powerRot  = slideDirR * lockFactor * thrDrive * 0.42f * lowSpdRamp * awdRearScale;
+                    float powerRot  = slideDirR * lockFactor * thrDrive * 0.42f * driveSpdRamp * awdRearScale;
                     diffBiasNm = coastDamp + powerRot;
                     netYawAccel += diffBiasNm;
-                } else if (dType == DiffType::Welded && speedKmh >= 15.0f) {
-                    // Welded: off-throttle locked axle resists yaw entry (-wy), on-throttle strongly locks both rear wheels into slide!
-                    float offThrottlePush = (1.0f - clamp_f(thrDrive / 0.22f, 0.0f, 1.0f)) * (-wy * 0.44f * lowSpdRamp * awdRearScale);
-                    float slideDirR       = std::tanh(vLatRear / 1.4f);
-                    float onThrottleLock  = slideDirR * thrDrive * 0.58f * lowSpdRamp * awdRearScale;
+                } else if (dType == DiffType::Welded && (speedKmh >= 15.0f || thrDrive >= 0.12f)) {
+                    float offThrottlePush = (speedKmh >= 15.0f)
+                        ? ((1.0f - clamp_f(thrDrive / 0.22f, 0.0f, 1.0f)) * (-wy * 0.44f * lowSpdRamp * awdRearScale))
+                        : 0.0f;
+                    float slideDirR      = std::tanh(vLatRear / 1.4f);
+                    float onThrottleLock = slideDirR * thrDrive * 0.58f * driveSpdRamp * awdRearScale;
                     diffBiasNm = offThrottlePush + onThrottleLock;
                     netYawAccel += diffBiasNm;
                 }
@@ -2208,7 +2359,7 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             applyTorque(actor, &yawT);
         }
 
-        reportGrip = 0.5f * (fGripMat * fLatAvail + rGripMat * rLatAvail);
+        reportGrip = 0.25f * (gripCorner[0] + gripCorner[1] + gripCorner[2] + gripCorner[3]);
         if (kammState == 0) {
             float absF = std::fabs(repFrontSlip), absR = std::fabs(repRearSlip);
             if (absF > 11.5f || absR > 11.5f)                kammState = (absR > absF + 2.0f) ? 5 : (absF > absR + 2.5f ? 4 : 2);
@@ -2230,16 +2381,30 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
     g_tel.dbg_front_load_pct.store(repFrontLoad, std::memory_order_relaxed);
 
     // -------------------------------------------------------------------------
-    // 5. ANTI-ROLL (SWAY BARS) + ANTI-PITCH + FLAT-SPOT + BUMP FEEDBACK
+    // 5. ANTI-ROLL + ANTI-PITCH (Asymmetric Bump/Rebound Damping + Bump Stops, >= 1 km/h)
     // -------------------------------------------------------------------------
-    if (groundedWheels >= 2 && speedKmh >= 8.0f) {
+    static float s_prevSuspM[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    if (doResetState) {
+        for (int c = 0; c < 4; ++c) s_prevSuspM[c] = wheelSuspM[c];
+    }
+    if (groundedWheels >= 2 && speedKmh >= 1.0f) {
+        float suspLowRamp = clamp_f((speedKmh - 1.0f) / 4.0f, 0.0f, 1.0f);
+        float suspVel[4]  = {};
+        float maxComp     = 0.0f;
+        for (int c = 0; c < 4; ++c) {
+            suspVel[c] = clamp_f((wheelSuspM[c] - s_prevSuspM[c]) / dt, -2.5f, 2.5f);
+            if (wheelSuspM[c] > maxComp) maxComp = wheelSuspM[c];
+        }
         if (cfg.anti_roll > 0.001f) {
-            float rollRate = angVel.x * fwdX + angVel.z * fwdZ;
-            float suspLR   = ((wheelSuspM[1] + wheelSuspM[3]) - (wheelSuspM[0] + wheelSuspM[2])) * 0.5f;
-            float gLatPhys = clamp_f(s_gLatSmooth / 3.80f, -1.5f, 1.5f);
-            float rollDamp = 0.72f;
-            float rollNm   = clamp_f(mass * 9.81f * cfg.anti_roll * (-rollDamp * rollRate - 1.95f * suspLR - 0.14f * gLatPhys),
-                                     -mass * 14.0f, mass * 14.0f);
+            float rollRate   = angVel.x * fwdX + angVel.z * fwdZ;
+            float suspLR     = ((wheelSuspM[1] + wheelSuspM[3]) - (wheelSuspM[0] + wheelSuspM[2])) * 0.5f;
+            float gLatPhys   = clamp_f((vLong * wy) / 9.81f, -1.5f, 1.5f); // instantaneous centripetal G (no 71ms EMA roll lag!)
+            float avgBumpR   = (suspVel[1] + suspVel[3] - suspVel[0] - suspVel[2]) * 0.5f;
+            // Rebound-heavy damping when body unloads vs compliant bump compression
+            float asymRoll   = (rollRate * suspLR < 0.0f) ? 1.25f : 0.78f;
+            float rollDamp   = 0.72f * asymRoll;
+            float rollNm     = clamp_f(mass * 9.81f * cfg.anti_roll * (-rollDamp * rollRate - 0.16f * avgBumpR - 1.95f * suspLR - 0.14f * gLatPhys) * suspLowRamp,
+                                       -mass * 14.0f, mass * 14.0f);
             if (std::fabs(rollNm) > mass * 0.005f) {
                 Vec3 rt = { fwdX * rollNm, 0.0f, fwdZ * rollNm };
                 ensure_awake();
@@ -2247,10 +2412,15 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             }
         }
         if (cfg.anti_pitch > 0.001f) {
-            float pitchRate = angVel.x * rightX + angVel.z * rightZ;
-            float suspFR    = ((wheelSuspM[0] + wheelSuspM[1]) - (wheelSuspM[2] + wheelSuspM[3])) * 0.5f;
-            float pitchNm   = clamp_f(mass * 9.81f * cfg.anti_pitch * (-0.80f * pitchRate + 1.55f * suspFR),
-                                      -mass * 14.0f, mass * 14.0f);
+            float pitchRate  = angVel.x * rightX + angVel.z * rightZ;
+            float suspFR     = ((wheelSuspM[0] + wheelSuspM[1]) - (wheelSuspM[2] + wheelSuspM[3])) * 0.5f;
+            float dPitchSusp = ((suspVel[0] + suspVel[1]) - (suspVel[2] + suspVel[3])) * 0.5f;
+            // Diving nose-down gives pitchRate < 0 & suspFR > 0 (opposite signs); rebound gives same signs (> 0)!
+            float asymPitch  = (pitchRate * suspFR > 0.0f) ? 1.35f : 0.72f;
+            float bumpStop   = (maxComp > 0.14f) ? clamp_f((maxComp - 0.14f) / 0.08f, 0.0f, 1.0f) * 0.55f : 0.0f;
+            float pitchDamp  = 0.80f * asymPitch;
+            float pitchNm    = clamp_f(mass * 9.81f * cfg.anti_pitch * (-pitchDamp * pitchRate + 0.14f * dPitchSusp + (1.55f + bumpStop) * suspFR) * suspLowRamp,
+                                       -mass * 15.0f, mass * 15.0f);
             if (std::fabs(pitchNm) > mass * 0.005f) {
                 Vec3 pt = { rightX * pitchNm, 0.0f, rightZ * pitchNm };
                 ensure_awake();
@@ -2258,17 +2428,28 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             }
         }
     }
+    for (int c = 0; c < 4; ++c) s_prevSuspM[c] = wheelSuspM[c];
 
     // -------------------------------------------------------------------------
     // 6. PURE ASSETTO CORSA / iRACING PNEUMATIC + MECHANICAL TRAIL FFB SOLVER
     // Zero dead-center holes, zero artificial center damping, zero body-roll buzz!
     // -------------------------------------------------------------------------
     {
-        static float s_suspDiffImpactLP = 0.0f;
-        static float s_prevDiffImpactHP = 0.0f;
-        static float s_suspSumImpactLP  = 0.0f;
-        static float s_prevSumImpactHP  = 0.0f;
+        static float s_suspDiffLP1      = 0.0f;
+        static float s_suspDiffLP2      = 0.0f;
+        static float s_prevDiffHP2      = 0.0f;
+        static float s_suspSumLP1       = 0.0f;
+        static float s_suspSumLP2       = 0.0f;
+        static float s_prevSumHP2       = 0.0f;
+        static float s_prevRawSusp0     = 0.0f;
+        static float s_prevRawSusp1     = 0.0f;
+        static float s_suspDtAcc        = 0.0f;
+        static float s_asymBumpHeld     = 0.0f;
+        static float s_symSeamHeld      = 0.0f;
         static float s_bumpFast         = 0.0f;
+        static float s_impactShock      = 0.0f;
+        static float s_impactPhase      = 0.0f;
+        static float s_prevGroundF[2]   = { 1.0f, 1.0f };
         static float s_whlAsymLP        = 0.0f;
         static float s_prevSteerForVel  = 0.0f;
         static float s_steerVelSmooth   = 0.0f;
@@ -2276,11 +2457,22 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
         float curSuspDiff = wheelSuspM[0] - wheelSuspM[1];
         float curSuspSum  = 0.5f * (wheelSuspM[0] + wheelSuspM[1]);
         if (doResetState) {
-            s_suspDiffImpactLP = curSuspDiff;
-            s_prevDiffImpactHP = 0.0f;
-            s_suspSumImpactLP  = curSuspSum;
-            s_prevSumImpactHP  = 0.0f;
+            s_suspDiffLP1      = curSuspDiff;
+            s_suspDiffLP2      = curSuspDiff;
+            s_prevDiffHP2      = 0.0f;
+            s_suspSumLP1       = curSuspSum;
+            s_suspSumLP2       = curSuspSum;
+            s_prevSumHP2       = 0.0f;
+            s_prevRawSusp0     = wheelSuspM[0];
+            s_prevRawSusp1     = wheelSuspM[1];
+            s_suspDtAcc        = 0.0f;
+            s_asymBumpHeld     = 0.0f;
+            s_symSeamHeld      = 0.0f;
             s_bumpFast         = 0.0f;
+            s_impactShock      = 0.0f;
+            s_impactPhase      = 0.0f;
+            s_prevGroundF[0]   = wheelGroundF[0];
+            s_prevGroundF[1]   = wheelGroundF[1];
             s_whlAsymLP        = 0.0f;
             s_prevSteerForVel  = steerRaw;
             s_steerVelSmooth   = 0.0f;
@@ -2290,54 +2482,92 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
         float instSteerVel = clamp_f((steerRaw - s_prevSteerForVel) / dt, -25.0f, 25.0f);
         s_prevSteerForVel  = steerRaw;
         s_steerVelSmooth  += (instSteerVel - s_steerVelSmooth) * clamp_f(dt / (0.014f + dt), 0.0f, 1.0f);
-        s_wyClean         += (wy - s_wyClean) * clamp_f(dt / (0.012f + dt), 0.0f, 1.0f);
+        s_wyClean         += (wy - s_wyClean) * clamp_f(dt / (0.004f + dt), 0.0f, 1.0f);
 
-        // >11 Hz AC-coupled Impact-Only HPF (ignores 4-10 Hz chassis body roll completely -> zero turn-in buzz!)
-        float hpAlphaImpact    = clamp_f(dt / (0.014f + dt), 0.0f, 1.0f);
-        s_suspDiffImpactLP    += (curSuspDiff - s_suspDiffImpactLP) * hpAlphaImpact;
-        float suspDiffImpactHP = curSuspDiff - s_suspDiffImpactLP;
-        float dSuspDiff        = clamp_f((suspDiffImpactHP - s_prevDiffImpactHP) / dt, -2.5f, 2.5f);
-        s_prevDiffImpactHP     = suspDiffImpactHP;
+        // Telemetry-synchronized 2nd-order 15.9 Hz HPF (eliminates 5.6ms vs 130Hz substep aliasing AND 6-12Hz chassis roll weave!)
+        s_suspDtAcc += dt;
+        bool suspTelChanged = (std::fabs(wheelSuspM[0] - s_prevRawSusp0) > 1e-6f) ||
+                              (std::fabs(wheelSuspM[1] - s_prevRawSusp1) > 1e-6f);
+        float rawDiffTel = 0.0f;
+        float rawSumTel  = 0.0f;
+        if (suspTelChanged || s_suspDtAcc >= 0.020f) {
+            float dtTel = clamp_f(s_suspDtAcc, 0.004f, 0.040f);
+            s_suspDtAcc = 0.0f;
+            s_prevRawSusp0 = wheelSuspM[0];
+            s_prevRawSusp1 = wheelSuspM[1];
 
-        s_suspSumImpactLP     += (curSuspSum - s_suspSumImpactLP) * hpAlphaImpact;
-        float suspSumImpactHP  = curSuspSum - s_suspSumImpactLP;
-        float dSuspSum         = clamp_f((suspSumImpactHP - s_prevSumImpactHP) / dt, -2.5f, 2.5f);
-        s_prevSumImpactHP      = suspSumImpactHP;
+            float hpAlpha = clamp_f(dtTel / (0.010f + dtTel), 0.0f, 1.0f);
+            s_suspDiffLP1 += (curSuspDiff - s_suspDiffLP1) * hpAlpha;
+            s_suspDiffLP2 += (s_suspDiffLP1 - s_suspDiffLP2) * hpAlpha;
+            float suspDiffHP2 = curSuspDiff - s_suspDiffLP2;
+            float dSuspDiff   = clamp_f((suspDiffHP2 - s_prevDiffHP2) / dtTel, -6.0f, 6.0f);
+            s_prevDiffHP2     = suspDiffHP2;
+            rawDiffTel        = dSuspDiff * 0.06f + suspDiffHP2 * 1.5f;
+
+            s_suspSumLP1  += (curSuspSum - s_suspSumLP1) * hpAlpha;
+            s_suspSumLP2  += (s_suspSumLP1 - s_suspSumLP2) * hpAlpha;
+            float suspSumHP2 = curSuspSum - s_suspSumLP2;
+            float dSuspSum   = clamp_f((suspSumHP2 - s_prevSumHP2) / dtTel, -6.0f, 6.0f);
+            s_prevSumHP2     = suspSumHP2;
+            rawSumTel        = dSuspSum * 0.065f + suspSumHP2 * 1.35f;
+
+            s_asymBumpHeld = rawDiffTel;
+            s_symSeamHeld  = rawSumTel;
+        } else {
+            // Smooth exponential decay between telemetry updates so un-updated substeps never repeat stale impulses
+            float dec = std::exp(-dt * 90.0f);
+            s_asymBumpHeld *= dec;
+            s_symSeamHeld  *= dec;
+        }
 
         if (cfg.mod_ffb_hook && cfg.ffb_enabled && groundedWheels >= 1) {
-            float spdRampRaw   = clamp_f((speedKmh - 2.0f) / 16.0f, 0.0f, 1.0f);
-            float latSpeedRamp = spdRampRaw * (0.30f + 0.70f * spdRampRaw);
+            // Smooth speed build-up: soft at 1..15 km/h launch (no stone-hard snap at walking speed!),
+            // then progressive rack tension up to 220+ km/h without destabilizing 23 Nm DD loops.
+            float spdRampLow   = clamp_f((speedKmh - 1.0f) / 14.0f, 0.0f, 1.0f);
+            float latSpeedRamp = clamp_f((speedKmh - 2.0f) / 22.0f, 0.0f, 1.0f);
+            latSpeedRamp       = latSpeedRamp * (0.40f + 0.60f * latSpeedRamp);
 
-            // Speed-progressive steering rack tension ("чем выше скорость тем каменней руль": 30 -> 150 -> 300 km/h)
-            float spdNormHigh  = clamp_f((speedKmh - 25.0f) / 235.0f, 0.0f, 1.25f);
-            float spdSqStiff   = spdNormHigh * (0.45f + 0.55f * spdNormHigh);
-            float speedTension = 0.62f + 0.95f * spdNormHigh;
+            float spdNormHigh  = clamp_f((speedKmh - 18.0f) / 185.0f, 0.0f, 1.0f);
+            float spdSqStiff   = spdNormHigh * (0.50f + 0.50f * spdNormHigh);
+            float speedTension = 0.68f + 0.45f * spdNormHigh;
 
-            // Pure Front-Axle Pneumatic + Mechanical Trail SAT + Kinematic Caster Return from Standstill
+            // Compensate ETS2's 1-frame telemetry steer lag using zero-latency DirectInput wheel velocity
+            float ffbDeltaTrack = ffb_deltaRad;
+            if (vLong >= 0.0f && g_tel.dbg_di_axis_verified.load(std::memory_order_relaxed)) {
+                float velCar = g_tel.dbg_raw_steer_vel_car.load(std::memory_order_relaxed);
+                float ratio  = (steerAbs > 0.03f && std::fabs(ffb_deltaRad) > 0.005f)
+                             ? clamp_f(std::fabs(ffb_deltaRad) / steerAbs, 0.25f, 0.65f)
+                             : 0.45f;
+                ffbDeltaTrack = clamp_f(ffb_deltaRad + velCar * ratio * 0.009f, -0.65f, 0.65f);
+            }
+
+            // Front-axle slip angle + tire-load SAT + speed-progressive mechanical caster centering
             float wbF   = clamp_f(g_tel.car_wheelbase.load(std::memory_order_relaxed), 2.0f, 4.2f);
             float aF    = 0.5f * wbF;
             float vLatF = vLat - s_wyClean * aF;
-            float alphaSlip = std::atan2(vLatF, std::fmaxf(std::fabs(vLong), 3.0f))
-                            + ffb_deltaRad * (vLong >= 0.0f ? 1.0f : -1.0f);
-            // Below 16 km/h smoothly transition to pure wheel caster self-centering (+deltaRad = left -> pull RIGHT back to center!)
-            float slipBlend = clamp_f((speedKmh - 5.0f) / 11.0f, 0.0f, 1.0f);
-            float alphaCast = ffb_deltaRad * (vLong >= 0.0f ? 1.0f : -1.0f);
+            float alphaSlip = std::atan2(vLatF, std::fmaxf(std::fabs(vLong), 2.5f))
+                            + ffbDeltaTrack * (vLong >= 0.0f ? 1.0f : -1.0f);
+            // Smooth transition 4..20 km/h from gentle caster angle to dynamic slip angle
+            float slipBlend = clamp_f((speedKmh - 4.0f) / 16.0f, 0.0f, 1.0f);
+            float alphaCast = ffbDeltaTrack * (vLong >= 0.0f ? 1.0f : -1.0f);
             float alphaF    = alphaCast + (alphaSlip - alphaCast) * slipBlend;
 
-            float alphaPeak = (cfg.tire_type == 0) ? 0.105f : (cfg.tire_type == 3 ? 0.165f : 0.125f);
+            float alphaPeak = (cfg.tire_type == 0) ? 0.078f : (cfg.tire_type == 3 ? 0.130f : 0.095f);
             float u = alphaF / alphaPeak;
 
             float surfF     = clamp_f(ffb_fSurfAvg, 0.45f, 1.0f);
             float fyNorm    = std::tanh(u) * fLatAvail_out * surfF;
             // Steep physical pneumatic trail collapse at/past peak grip so wheel goes LIGHTER on understeer instead of hardening!
-            float pneuTrail = clamp_f(1.0f - (std::fabs(u) / 1.12f), 0.0f, 1.0f);
+            float pneuTrail = clamp_f(1.0f - (std::fabs(u) / 1.15f), 0.0f, 1.0f);
             if (frontLockAmp > 0.04f) pneuTrail *= (1.0f - 0.90f * frontLockAmp);
-            constexpr float kMechTrail = 0.22f;
+            // Instantaneous centripetal corner load (vLong * wy / g: 0ms filter lag, keeps strong fast cornering weight!)
+            float latGInst  = clamp_f((vLong * wy) / 9.81f, -1.6f, 1.6f);
+            float fyCent    = clamp_f(latGInst / 1.40f, -1.0f, 1.0f) * pneuTrail * fLatAvail_out * surfF;
+            constexpr float kMechTrail = 0.18f;
             float underDrop = clamp_f(cfg.ffb_understeer_drop * 0.01f, 0.0f, 1.0f);
             float effTrail  = kMechTrail + (1.0f - kMechTrail) * (1.0f - underDrop * (1.0f - pneuTrail));
 
-            // Self-aligning rack torque + high-speed caster/centripetal stiffness (makes 150-300 km/h truly firm/heavy, yet collapses cleanly via effTrail * fLatAvail on understeer!)
-            float aeroLoad  = 1.0f + clamp_f(appliedG * (cfg.aero_front_pct * 0.004f), 0.0f, 0.14f);
+            float aeroLoad  = 1.0f + clamp_f(appliedG * (cfg.aero_front_pct * 0.0045f), 0.0f, 0.18f);
             float loadScale = clamp_f(0.84f + 0.24f * (ffb_frontFrac / 0.56f), 0.72f, 1.18f)
                             * aeroLoad * clamp_f(ffb_fSurfAvg, 0.50f, 1.0f);
 
@@ -2345,39 +2575,69 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             float rearSlideFrac = clamp_f((std::fabs(repRearSlip) - 4.5f) / 9.0f, 0.0f, 1.0f);
             float alignScale = (1.0f + (ovMult - 1.0f) * rearSlideFrac);
 
-            // Low-speed caster return (2..18 km/h): strictly proportional to ffb_deltaRad (never pulls deeper into turn!)
-            float spdV        = clamp_f((speedKmh - 2.0f) / 16.0f, 0.0f, 1.0f);
-            float creepWeight = spdV * (1.0f - clamp_f((speedKmh - 14.0f) / 12.0f, 0.0f, 1.0f));
-            float casterCreep = std::tanh(ffb_deltaRad * 2.6f) * 0.22f * creepWeight * (vLong >= 0.0f ? 1.0f : -0.65f) * surfF;
+            // Gentle low-speed caster roll return (1..20 km/h): subtle and progressive, NEVER yanks or feels rock-hard at 5 km/h
+            float creepWeight = spdRampLow * (1.0f - clamp_f((speedKmh - 14.0f) / 14.0f, 0.0f, 1.0f));
+            float casterCreep = std::tanh(ffbDeltaTrack * 2.1f) * 0.14f * creepWeight * (vLong >= 0.0f ? 1.0f : -0.65f) * surfF;
 
-            float slipTorqueSAT = 0.56f * fyNorm * effTrail * speedTension * latSpeedRamp * alignScale;
-            float hiSpdCaster   = 0.46f * std::tanh(alphaF * 9.5f) * spdSqStiff * effTrail * fLatAvail_out * surfF;
+            // Crisp fast-responding mechanical caster + pneumatic slip + instantaneous centripetal rack SAT
+            float dirF = (vLong >= 0.0f ? 1.0f : -1.0f);
+            float wheelDeflect = ffbDeltaTrack * dirF;
+            float gripCaster   = 0.075f * std::tanh(wheelDeflect * 2.4f) * (1.0f - rearSlideFrac);
+            float hiSpdCaster  = (gripCaster + 0.16f * std::tanh(alphaF * 4.4f))
+                               * spdSqStiff * effTrail * fLatAvail_out * surfF;
+            float slipTorqueSAT = (0.42f * fyNorm + 0.14f * fyCent) * effTrail * speedTension * latSpeedRamp * alignScale;
+
             float alignBase = (vLong >= -0.5f)
                             ? (slipTorqueSAT + hiSpdCaster + casterCreep)
-                            : (-0.14f * std::tanh(ffb_deltaRad * 2.4f) * clamp_f((speedKmh - 2.0f) / 14.0f, 0.0f, 1.0f));
+                            : (-0.12f * std::tanh(ffb_deltaRad * 2.2f) * clamp_f((speedKmh - 1.0f) / 10.0f, 0.0f, 1.0f));
             float satPart = alignBase * loadScale * (cfg.ffb_sat_gain * 0.01f);
             float understeerRatio = clamp_f((1.0f - pneuTrail) * 0.85f + frontLockAmp * 0.85f, 0.0f, 1.0f);
 
-            // B) High-Frequency (>11 Hz) Suspension Curb/Pothole Impacts ONLY (zero body-roll feedback!)
+            // B) Curb / Pothole Suspension Impacts + Front Wheel Drop/Landing + Chassis Collision Jolt!
             float bumpGain     = clamp_f(cfg.ffb_bump_gain * 0.01f, 0.0f, 1.5f);
             float roadGainPhys = clamp_f(cfg.ffb_road_gain * 0.01f, 0.0f, 1.5f);
-            float bumpSpd      = clamp_f(speedKmh / 10.0f, 0.0f, 1.0f);
-            float rawDiff      = dSuspDiff * 0.08f + suspDiffImpactHP * 1.45f;
-            float rawSum       = dSuspSum  * 0.06f + suspSumImpactHP  * 0.85f;
+            float bumpSpd      = clamp_f(speedKmh / 4.0f, 0.0f, 1.0f);
             auto micro_impact  = [](float v) {
                 float av = std::fabs(v);
-                if (av < 0.014f) return 0.0f;
-                return (v >= 0.0f ? 1.0f : -1.0f) * (av - 0.014f);
+                if (av < 0.008f) return 0.0f;
+                return (v >= 0.0f ? 1.0f : -1.0f) * (av - 0.008f);
             };
-            float asymBump = micro_impact(rawDiff) * bumpGain;
-            float symSeam  = clamp_f(micro_impact(rawSum) * std::fmaxf(bumpGain * 0.22f, roadGainPhys * 0.28f), -0.045f, 0.045f);
-            float rawBump  = clamp_f(asymBump + symSeam, -0.18f, 0.18f) * bumpSpd;
-            s_bumpFast    += (rawBump - s_bumpFast) * clamp_f(dt / (0.008f + dt), 0.0f, 1.0f);
-            float bumpPart = s_bumpFast;
+            float asymBump = clamp_f(micro_impact(s_asymBumpHeld) * bumpGain, -0.20f, 0.20f);
+            float symSeam  = clamp_f(micro_impact(s_symSeamHeld) * std::fmaxf(bumpGain * 0.55f, roadGainPhys * 0.45f), -0.18f, 0.18f);
+
+            // Front wheel landing / curb drop transient
+            float landKick = ((wheelGroundF[0] - s_prevGroundF[0]) - (wheelGroundF[1] - s_prevGroundF[1])) * 0.14f * bumpGain * bumpSpd;
+            if (wheelGroundF[0] < s_prevGroundF[0] || wheelGroundF[1] < s_prevGroundF[1]) landKick *= 0.5f;
+            s_prevGroundF[0] = wheelGroundF[0];
+            s_prevGroundF[1] = wheelGroundF[1];
+
+            // Chassis impact / collision / hard curb step shock (high-passed delta-v spike ABOVE steady cornering lateral G!)
+            float steadyLatMps2 = -(s_gLatSmooth / 3.80f) * 9.81f;
+            float latSpikeMps2  = rawImpactLatMps2 - steadyLatMps2;
+            float impLatEx  = (std::fabs(latSpikeMps2)      > 18.0f) ? (std::fabs(latSpikeMps2)      - 18.0f) : 0.0f;
+            float impLongEx = (std::fabs(rawImpactLongMps2) > 22.0f) ? (std::fabs(rawImpactLongMps2) - 22.0f) : 0.0f;
+            float impVertEx = (std::fabs(rawImpactVertMps2) > 14.0f) ? (std::fabs(rawImpactVertMps2) - 14.0f) : 0.0f;
+            float rawImpMag = clamp_f((impLatEx * 0.018f + impLongEx * 0.014f + impVertEx * 0.016f) * std::fmaxf(bumpGain, 0.35f), 0.0f, 0.52f);
+            if (rawImpMag > 0.02f) {
+                float impDir = (std::fabs(latSpikeMps2) > 8.0f) ? (latSpikeMps2 > 0.0f ? 1.0f : -1.0f) : (curSuspDiff >= 0.0f ? 1.0f : -1.0f);
+                float signedImp = impDir * rawImpMag;
+                if (std::fabs(signedImp) > std::fabs(s_impactShock)) {
+                    s_impactShock = signedImp;
+                    s_impactPhase = 0.0f;
+                }
+            }
+            s_impactPhase += dt * 6.2831853f * 26.0f;
+            float shockOut = s_impactShock * std::cos(s_impactPhase);
+            s_impactShock *= std::exp(-dt * 24.0f);
+            if (std::fabs(s_impactShock) < 0.002f) s_impactShock = 0.0f;
+
+            float rawBump  = clamp_f(asymBump + symSeam + landKick, -0.42f, 0.42f) * bumpSpd + shockOut;
+            s_bumpFast    += (rawBump - s_bumpFast) * clamp_f(dt / (0.005f + dt), 0.0f, 1.0f);
+            float bumpPart = clamp_f(s_bumpFast, -0.52f, 0.52f);
 
             // C) Front shoulder grip pull + smoothed/spike-guarded front wheel slip asymmetry
-            float shoulderPull = ffb_surfAsym * 0.12f * clamp_f(cfg.ffb_road_gain * 0.01f, 0.0f, 1.5f)
-                               * clamp_f(speedKmh / 20.0f, 0.0f, 1.0f);
+            float shoulderPull = ffb_surfAsym * 0.14f * clamp_f(cfg.ffb_road_gain * 0.01f, 0.0f, 1.5f)
+                               * clamp_f(speedKmh / 16.0f, 0.0f, 1.0f);
             float trackW       = clamp_f(g_tel.car_track_width.load(std::memory_order_relaxed), 1.3f, 2.2f);
             float rawWhlDiff   = clamp_f(wheelLinMps[0] - wheelLinMps[1], -2.2f, 2.2f);
             float dvSlip       = rawWhlDiff + wy * trackW;
@@ -2387,21 +2647,23 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             s_whlAsymLP += (targetWhlAsym - s_whlAsymLP) * clamp_f(dt / (0.045f + dt), 0.0f, 1.0f);
             float whlAsym = s_whlAsymLP;
 
-            // D) Pure Linear CSP Gyro & Hardware Damper (strictly from user cfg.ffb_damper, no artificial straight clamp)
+            // D) Light crisp AC/iRacing-style CSP Gyro (fast snappy wheel, never heavy/sluggish!) + HW Damper
             float wheelSpinRad = speedMps / clamp_f(cfg.wheel_radius_m, 0.26f, 0.46f);
-            float gyroScale    = clamp_f(wheelSpinRad * 0.00145f * clamp_f(cfg.ffb_sat_gain * 0.01f, 0.50f, 1.5f), 0.0f, 0.22f);
+            float satGainNorm  = clamp_f(cfg.ffb_sat_gain * 0.01f, 0.50f, 1.5f);
+            float gyroScale    = clamp_f(wheelSpinRad * 0.00095f * satGainNorm, 0.0f, 0.13f);
+            float oscDampScale = 0.0f;
             float cleanSteerVel = s_steerVelSmooth;
 
             float dampNorm   = clamp_f(cfg.ffb_damper / 60.0f, 0.0f, 1.0f);
-            float parkWeight = (1.0f - clamp_f(speedKmh / 18.0f, 0.0f, 1.0f)) *
-                               clamp_f(cfg.tire_width_mm / 235.0f, 0.80f, 1.30f) * (0.55f + 0.45f * ffb_fSurfAvg);
-            float ogDampScale   = (cfg.ffb_overall_gain > 1.0f) ? clamp_f(cfg.ffb_overall_gain * 0.01f, 0.45f, 1.40f) : 0.0f;
-            float spdDampGain   = 0.45f + 0.90f * clamp_f(speedKmh / 220.0f, 0.0f, 1.20f); // Scales column/gyro heft naturally with speed
+            float parkWeight = (1.0f - clamp_f(speedKmh / 12.0f, 0.0f, 1.0f)) *
+                               clamp_f(cfg.tire_width_mm / 235.0f, 0.80f, 1.25f) * (0.55f + 0.45f * ffb_fSurfAvg);
+            float ogDampScale   = (cfg.ffb_overall_gain > 1.0f) ? clamp_f(cfg.ffb_overall_gain * 0.01f, 0.40f, 1.15f) : 0.0f;
+            float spdDampGain   = 0.55f + 0.85f * clamp_f(speedKmh / 200.0f, 0.0f, 1.15f);
             int hwDamperCoeff   = (cfg.ffb_damper > 0.2f && cfg.ffb_overall_gain > 1.0f)
-                                ? static_cast<int>(clamp_f(cfg.ffb_damper * 165.0f * spdDampGain * ogDampScale, 0.0f, 7500.0f))
+                                ? static_cast<int>(clamp_f(cfg.ffb_damper * 165.0f * spdDampGain * ogDampScale, 0.0f, 5500.0f))
                                 : 0;
-            int hwFrictionCoeff = (cfg.ffb_damper > 0.2f && cfg.ffb_overall_gain > 1.0f && speedKmh < 18.0f)
-                                ? static_cast<int>(clamp_f(2200.0f * parkWeight * (0.40f + 0.60f * dampNorm), 0.0f, 2400.0f))
+            int hwFrictionCoeff = (cfg.ffb_damper > 0.2f && cfg.ffb_overall_gain > 1.0f && speedKmh < 12.0f)
+                                ? static_cast<int>(clamp_f(950.0f * parkWeight * (0.35f + 0.65f * dampNorm), 0.0f, 1100.0f))
                                 : 0;
 
             FfbFrameState st{};
@@ -2409,6 +2671,8 @@ void __fastcall hkVehicleStep(void* vehicle, void* arg) {
             st.satPart          = satPart;
             st.bumpPart         = bumpPart;
             st.gyroScale        = gyroScale;
+            st.centerDampScale  = oscDampScale;
+            st.rearSlideFrac    = rearSlideFrac;
             st.steerVelFallback = cleanSteerVel;
             st.speedKmh         = speedKmh;
             st.rpm              = curRpm;
@@ -2466,8 +2730,8 @@ DWORD WINAPI phys_init_thread(LPVOID) {
         g_truckHooked.store(true);
         char tbuf[192];
         std::snprintf(tbuf, sizeof(tbuf),
-            "[ets2_car_enhance] Drivetrain+Gas hook active @ 0x%p (vdata+0x%zX brkHint=0x%zX wbm=0x%zX)",
-            g_truckStepAddr, g_poweredArrOff, g_brakeHintOff, g_wheelBrkMaxOff);
+            "[ets2_car_enhance] Drivetrain+Gas hook active @ 0x%p (vdata+0x%zX brkHint=0x%zX wbm=0x%zX sub=0x%zX av=0x%zX)",
+            g_truckStepAddr, g_poweredArrOff, g_brakeHintOff, g_wheelBrkMaxOff, g_subObjOff, g_angVelSubOff);
         plugin_log(SCS_LOG_TYPE_message, tbuf);
     } else {
         plugin_log(SCS_LOG_TYPE_warning, "[ets2_car_enhance] truck_step signature not found (physics-only mode)");

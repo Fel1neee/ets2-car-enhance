@@ -172,6 +172,7 @@ struct TelemetryState {
     std::atomic<float>   throttle{0.0f};
     std::atomic<float>   brake{0.0f};
     std::atomic<float>   clutch{0.0f};
+    std::atomic<float>   input_clutch{0.0f};
     std::atomic<float>   rpm{0.0f};
     std::atomic<int32_t> gear{0};
     std::atomic<bool>    paused{true};
@@ -192,7 +193,12 @@ struct TelemetryState {
     std::atomic<float>   nav_dist_m{0.0f};
     std::atomic<float>   nav_eta_s{0.0f};
     std::atomic<float>   fuel_liters{0.0f};
+    std::atomic<float>   fuel_capacity{70.0f};
     std::atomic<float>   fuel_range_km{0.0f};
+    std::atomic<float>   wear_engine{0.0f};
+    std::atomic<float>   wear_transmission{0.0f};
+    std::atomic<float>   wear_chassis{0.0f};
+    std::atomic<float>   wear_wheels{0.0f};
     std::atomic<float>   cruise_mps{0.0f};
     std::atomic<bool>    blinker_l{false};
     std::atomic<bool>    blinker_r{false};
@@ -270,7 +276,8 @@ struct TelemetryState {
     std::atomic<bool>     dbg_hw_friction_ok{false};
     std::atomic<bool>     dbg_dinput_attached{false};
     std::atomic<float>    dbg_raw_steer_norm{0.0f}; // from DirectInput8 when available
-    std::atomic<float>    dbg_raw_steer_vel{0.0f};  // norm/s from DirectInput8 (EMA-smoothed)
+    std::atomic<float>    dbg_raw_steer_vel{0.0f};  // norm/s from DirectInput8 (2nd-order alpha-beta observer)
+    std::atomic<float>    dbg_raw_steer_vel_car{0.0f}; // car-frame steering velocity norm/s (+ = left turn)
     std::atomic<int>      dbg_di_axis_sign{+1};     // +1: CCW/+steer is +DI torque direction (Simagic/DD/PID std -> carToDi=-1); -1: inverted
     std::atomic<bool>     dbg_di_axis_verified{false};
     std::atomic<float>    dbg_slipstream_pct{0.0f};
@@ -476,7 +483,7 @@ inline void init_plugin_log(HMODULE hMod) {
         SYSTEMTIME st{};
         GetLocalTime(&st);
         int hdr = std::fprintf(g_logFile,
-            "=== ets2_car_enhance v3.0.0 log | %04u-%02u-%02u %02u:%02u:%02u ===\n",
+            "=== ets2_car_enhance v3.3.0 log | %04u-%02u-%02u %02u:%02u:%02u ===\n",
             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
         if (hdr > 0) g_logBytes += static_cast<size_t>(hdr);
         std::fflush(g_logFile);

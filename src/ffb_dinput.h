@@ -13,6 +13,8 @@ struct FfbFrameState {
     float satPart          = 0.0f;
     float bumpPart         = 0.0f;
     float gyroScale        = 0.0f; // Wheel roll momentum scalar for CSP decoupled precession gyro
+    float centerDampScale  = 0.0f; // All-angle HF (>3 Hz) oscillation suppressor gain
+    float rearSlideFrac    = 0.0f; // 0..1 genuine rear-axle slide fraction (lets drift countersteer whip fast)
     float steerVelFallback = 0.0f; // Fallback d(steerRaw)/dt when DI8 axis is read via RawInput
     float speedKmh         = 0.0f;
     float rpm              = 0.0f;

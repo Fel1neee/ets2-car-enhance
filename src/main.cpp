@@ -97,6 +97,7 @@ static SCSAPI_VOID on_configuration(const scs_event_t, const void* const event_i
     const char* veh_id   = "";
     const char* name     = "";
     float rpm_limit      = 0.0f;
+    float fuel_cap       = 0.0f;
     uint32_t wheel_count = 0;
 
     float wheelPosX[4]   = { -0.80f, 0.80f, -0.80f, 0.80f };
@@ -117,6 +118,8 @@ static SCSAPI_VOID on_configuration(const scs_event_t, const void* const event_i
             name = attr->value.value_string.value ? attr->value.value_string.value : "";
         } else if (std::strcmp(attr->name, SCS_TELEMETRY_CONFIG_ATTRIBUTE_rpm_limit) == 0 && attr->value.type == SCS_VALUE_TYPE_float) {
             rpm_limit = attr->value.value_float.value;
+        } else if (std::strcmp(attr->name, SCS_TELEMETRY_CONFIG_ATTRIBUTE_fuel_capacity) == 0 && attr->value.type == SCS_VALUE_TYPE_float) {
+            fuel_cap = attr->value.value_float.value;
         } else if (std::strcmp(attr->name, SCS_TELEMETRY_CONFIG_ATTRIBUTE_wheel_count) == 0 && attr->value.type == SCS_VALUE_TYPE_u32) {
             wheel_count = attr->value.value_u32.value;
         } else if (attr->index < 4) {
@@ -194,6 +197,9 @@ static SCSAPI_VOID on_configuration(const scs_event_t, const void* const event_i
     g_tel.mod_strict_rwd.store(!frontPowered && rearPowered, std::memory_order_relaxed);
     if (avgRad > 0.20f && avgRad < 0.55f) {
         g_tel.sdk_avg_wheel_radius.store(clamp_cfg_f(avgRad, 0.26f, 0.46f), std::memory_order_relaxed);
+    }
+    if (fuel_cap > 5.0f && fuel_cap < 3000.0f) {
+        g_tel.fuel_capacity.store(fuel_cap, std::memory_order_relaxed);
     }
 
     CarClass cls = classify_vehicle(brand_id, brand, veh_id, name, rpm_limit, wheel_count);
@@ -397,6 +403,7 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
     regF(SCS_TELEMETRY_TRUCK_CHANNEL_effective_throttle,     &g_tel.throttle);
     regF(SCS_TELEMETRY_TRUCK_CHANNEL_effective_brake,        &g_tel.brake);
     regF(SCS_TELEMETRY_TRUCK_CHANNEL_effective_clutch,       &g_tel.clutch);
+    regF(SCS_TELEMETRY_TRUCK_CHANNEL_input_clutch,           &g_tel.input_clutch);
     regF(SCS_TELEMETRY_TRUCK_CHANNEL_engine_rpm,             &g_tel.rpm);
     regB(SCS_TELEMETRY_TRUCK_CHANNEL_wipers,                 &g_tel.wipers);
     regB(SCS_TELEMETRY_TRUCK_CHANNEL_parking_brake,          &g_tel.parking_brake);
@@ -407,6 +414,10 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
     regF(SCS_TELEMETRY_TRUCK_CHANNEL_navigation_time,        &g_tel.nav_eta_s);
     regF(SCS_TELEMETRY_TRUCK_CHANNEL_fuel,                   &g_tel.fuel_liters);
     regF(SCS_TELEMETRY_TRUCK_CHANNEL_fuel_range,             &g_tel.fuel_range_km);
+    regF(SCS_TELEMETRY_TRUCK_CHANNEL_wear_engine,            &g_tel.wear_engine);
+    regF(SCS_TELEMETRY_TRUCK_CHANNEL_wear_transmission,      &g_tel.wear_transmission);
+    regF(SCS_TELEMETRY_TRUCK_CHANNEL_wear_chassis,           &g_tel.wear_chassis);
+    regF(SCS_TELEMETRY_TRUCK_CHANNEL_wear_wheels,            &g_tel.wear_wheels);
     regF(SCS_TELEMETRY_TRUCK_CHANNEL_cruise_control,         &g_tel.cruise_mps);
     regB(SCS_TELEMETRY_TRUCK_CHANNEL_light_lblinker,         &g_tel.blinker_l);
     regB(SCS_TELEMETRY_TRUCK_CHANNEL_light_rblinker,         &g_tel.blinker_r);

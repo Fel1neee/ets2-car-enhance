@@ -331,6 +331,18 @@ void init_imgui(IDXGISwapChain* sc) {
                 io.Fonts->AddFontFromFileTTF(fontPath, 16.0f, nullptr, io.Fonts->GetGlyphRangesCyrillic());
             }
         }
+        std::snprintf(fontPath, sizeof(fontPath), "%s\\Fonts\\segoeuib.ttf", winDir);
+        if (GetFileAttributesA(fontPath) != INVALID_FILE_ATTRIBUTES) {
+            ui_menu::g_ui.font_big_modern = io.Fonts->AddFontFromFileTTF(fontPath, 38.0f, nullptr, io.Fonts->GetGlyphRangesDefault());
+        }
+        std::snprintf(fontPath, sizeof(fontPath), "%s\\Fonts\\bahnschrift.ttf", winDir);
+        if (GetFileAttributesA(fontPath) != INVALID_FILE_ATTRIBUTES) {
+            ui_menu::g_ui.font_big_bosch = io.Fonts->AddFontFromFileTTF(fontPath, 36.0f, nullptr, io.Fonts->GetGlyphRangesDefault());
+        }
+        std::snprintf(fontPath, sizeof(fontPath), "%s\\Fonts\\consolab.ttf", winDir);
+        if (GetFileAttributesA(fontPath) != INVALID_FILE_ATTRIBUTES) {
+            ui_menu::g_ui.font_med_bosch = io.Fonts->AddFontFromFileTTF(fontPath, 18.0f, nullptr, io.Fonts->GetGlyphRangesDefault());
+        }
     }
 
     ImGui_ImplWin32_Init(g_hwnd);

@@ -12,7 +12,7 @@
 #include <cstring>
 #include "telemetry.h"
 
-#define PLUGIN_VERSION_STR "3.2.0"
+#define PLUGIN_VERSION_STR "3.3.0"
 #define PLUGIN_CONFIG_VERSION 3
 
 struct PluginConfig {
@@ -127,11 +127,17 @@ struct PluginConfig {
     bool  auto_preset       = true;
     int   active_preset     = 0;    // CarClass int
     bool  ui_advanced       = false;
-    bool  mini_hud_enabled  = true;
-    int   mini_hud_mode     = 1;    // 0=Compact, 1=Full (includes gear/limit/shiftlight)
+    bool  mini_hud_enabled  = true; // HUD 1: Cluster (ABS/TC + Tach/Gear + Speed + Pedals)
+    int   mini_hud_mode     = 1;    // Legacy compat
     float mini_hud_x        = -1.0f;
     float mini_hud_y        = -1.0f;
     float mini_hud_scale    = 1.0f;
+    bool  hud2_enabled      = true; // HUD 2: Chassis/Tires/Discs + Steering/Fuel/FFB/Status + Advisor
+    float hud2_x            = -1.0f;
+    float hud2_y            = -1.0f;
+    bool  hud2_advisor      = true; // Show compact digital route advisor + G-meter on right of HUD 2
+    int   hud_digit_style   = 0;    // 0=Modern, 1=7-Segment, 2=Bosch
+    int   hud_tach_mode     = 2;    // 0=Analog, 1=Digital, 2=Bosch Exact RPM
     bool  check_updates     = true;
     bool  show_update_toast = true;
     bool  wiki_auto_search  = true;
@@ -635,6 +641,12 @@ inline void load_config() {
     g_cfg.mini_hud_x        = read_ini_float("UI", "mini_hud_x", -1.0f, g_ini_path);
     g_cfg.mini_hud_y        = read_ini_float("UI", "mini_hud_y", -1.0f, g_ini_path);
     g_cfg.mini_hud_scale    = clamp_cfg_f(read_ini_float("UI", "mini_hud_scale", 1.0f, g_ini_path), 0.70f, 1.80f);
+    g_cfg.hud2_enabled      = read_ini_int("UI", "hud2_enabled", 1, g_ini_path) != 0;
+    g_cfg.hud2_x            = read_ini_float("UI", "hud2_x", -1.0f, g_ini_path);
+    g_cfg.hud2_y            = read_ini_float("UI", "hud2_y", -1.0f, g_ini_path);
+    g_cfg.hud2_advisor      = read_ini_int("UI", "hud2_advisor", 1, g_ini_path) != 0;
+    g_cfg.hud_digit_style   = clamp_cfg_i(read_ini_int("UI", "hud_digit_style", 0, g_ini_path), 0, 2);
+    g_cfg.hud_tach_mode     = clamp_cfg_i(read_ini_int("UI", "hud_tach_mode", 2, g_ini_path), 0, 2);
     g_cfg.check_updates     = read_ini_int("UI", "check_updates", 1, g_ini_path) != 0;
     g_cfg.show_update_toast = read_ini_int("UI", "show_update_toast", 1, g_ini_path) != 0;
     g_cfg.wiki_auto_search  = read_ini_int("UI", "wiki_auto_search", 1, g_ini_path) != 0;
@@ -731,6 +743,12 @@ inline void save_config() {
     write_ini_float("UI", "mini_hud_x", s.mini_hud_x, g_ini_path);
     write_ini_float("UI", "mini_hud_y", s.mini_hud_y, g_ini_path);
     write_ini_float("UI", "mini_hud_scale", s.mini_hud_scale, g_ini_path);
+    write_ini_int("UI", "hud2_enabled", s.hud2_enabled ? 1 : 0, g_ini_path);
+    write_ini_float("UI", "hud2_x", s.hud2_x, g_ini_path);
+    write_ini_float("UI", "hud2_y", s.hud2_y, g_ini_path);
+    write_ini_int("UI", "hud2_advisor", s.hud2_advisor ? 1 : 0, g_ini_path);
+    write_ini_int("UI", "hud_digit_style", s.hud_digit_style, g_ini_path);
+    write_ini_int("UI", "hud_tach_mode", s.hud_tach_mode, g_ini_path);
     write_ini_int("UI", "check_updates", s.check_updates ? 1 : 0, g_ini_path);
     write_ini_int("UI", "show_update_toast", s.show_update_toast ? 1 : 0, g_ini_path);
     write_ini_int("UI", "wiki_auto_search", s.wiki_auto_search ? 1 : 0, g_ini_path);
